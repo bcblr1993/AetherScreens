@@ -22,6 +22,7 @@ struct AetherScreensMainApp: App {
     @StateObject private var appUpdater = AppUpdater()
     @ObservedObject private var languageSettings = AppLanguageSettings.shared
     @ObservedObject private var sessionRegistry = SessionRegistry.shared
+    @ObservedObject private var sessionPrefs = AppSessionPreferences.shared
     #endif
     var body: some Scene {
         WindowGroup("AetherScreens", id: "library") {
@@ -41,6 +42,143 @@ struct AetherScreensMainApp: App {
                 Button(AppLocalization.string("Check for Updates…")) { appUpdater.checkForUpdates() }
                     .disabled(!appUpdater.canCheckForUpdates)
             }
+            CommandGroup(replacing: .appSettings) {
+                Button(AppLocalization.string("Settings…")) {
+                    focusLibraryWindow()
+                    NotificationCenter.default.post(name: .aetherOpenSettings, object: nil)
+                }
+                .keyboardShortcut(",", modifiers: [.command])
+            }
+            CommandGroup(replacing: .newItem) {
+                Button(AppLocalization.string("New Computer…")) {
+                    focusLibraryWindow()
+                    NotificationCenter.default.post(name: .aetherNewComputer, object: nil)
+                }
+                .keyboardShortcut("n", modifiers: [.command])
+
+                Button(AppLocalization.string("Quick Switcher…")) {
+                    focusLibraryWindow()
+                    NotificationCenter.default.post(name: .aetherQuickSwitcher, object: nil)
+                }
+                .keyboardShortcut("k", modifiers: [.command])
+
+                Button(AppLocalization.string("Quick Connect…")) {
+                    focusLibraryWindow()
+                    NotificationCenter.default.post(name: .aetherQuickConnect, object: nil)
+                }
+                .keyboardShortcut("k", modifiers: [.command, .shift])
+            }
+            CommandGroup(after: .sidebar) {
+                Divider()
+                Button(AppLocalization.string("Grid View")) {
+                    NotificationCenter.default.post(name: .aetherSetGridView, object: nil)
+                }
+                .keyboardShortcut("1", modifiers: [.command, .option])
+
+                Button(AppLocalization.string("List View")) {
+                    NotificationCenter.default.post(name: .aetherSetListView, object: nil)
+                }
+                .keyboardShortcut("2", modifiers: [.command, .option])
+
+                Divider()
+                Button(AppLocalization.string("Check Reachability")) {
+                    NotificationCenter.default.post(name: .aetherCheckReachability, object: nil)
+                }
+                .keyboardShortcut("r", modifiers: [.command, .shift])
+
+                Button(AppLocalization.string("Sync Tailscale Devices")) {
+                    NotificationCenter.default.post(name: .aetherSyncTailscale, object: nil)
+                }
+                .keyboardShortcut("t", modifiers: [.command, .shift])
+            }
+            CommandMenu(AppLocalization.string("Session")) {
+                let activeSession = SessionWindowManager.shared.focusedSession
+                Button(AppLocalization.string(activeSession?.isObserveOnly == true ? "Switch to Control Mode" : "Observe Only")) {
+                    activeSession?.isObserveOnly.toggle()
+                }
+                .keyboardShortcut("o", modifiers: [.command, .shift])
+                .disabled(activeSession == nil)
+
+                Divider()
+
+                Button(AppLocalization.string("Fit to Window")) {
+                    guard let s = activeSession else { return }
+                    s.markUserAdjustedZoom()
+                    s.zoomScale = 1
+                    s.viewOffset = .zero
+                    s.isPanningViewport = false
+                }
+                .keyboardShortcut("0", modifiers: [.command, .shift])
+                .disabled(activeSession == nil)
+
+                Button(AppLocalization.string("Actual Size")) {
+                    guard let s = activeSession else { return }
+                    s.markUserAdjustedZoom()
+                    s.zoomScale = s.actualSizeZoomScale
+                }
+                .keyboardShortcut("a", modifiers: [.command, .option])
+                .disabled(activeSession == nil)
+
+                Button(AppLocalization.string("Zoom In")) {
+                    guard let s = activeSession else { return }
+                    s.markUserAdjustedZoom()
+                    s.zoomScale = min(max(4, s.actualSizeZoomScale), s.zoomScale * 1.25)
+                }
+                .keyboardShortcut("=", modifiers: [.command])
+                .disabled(activeSession == nil)
+
+                Button(AppLocalization.string("Zoom Out")) {
+                    guard let s = activeSession else { return }
+                    s.markUserAdjustedZoom()
+                    s.zoomScale = max(1, s.zoomScale / 1.25)
+                    if s.zoomScale == 1 {
+                        s.viewOffset = .zero
+                        s.isPanningViewport = false
+                    }
+                }
+                .keyboardShortcut("-", modifiers: [.command])
+                .disabled(activeSession == nil)
+
+                Divider()
+
+                Button(AppLocalization.string("Show Performance HUD")) {
+                    sessionPrefs.showPerformanceHUD.toggle()
+                }
+                .keyboardShortcut("h", modifiers: [.command, .shift])
+
+                Button(AppLocalization.string("Save Screenshot")) {
+                    activeSession?.saveScreenshotInBackground()
+                }
+                .keyboardShortcut("s", modifiers: [.command, .shift])
+                .disabled(activeSession == nil || activeSession?.hasReceivedFirstFrame != true)
+
+                Button(AppLocalization.string("Type Clipboard as Keystrokes")) {
+                    activeSession?.syncClipboardToMac()
+                }
+                .keyboardShortcut("v", modifiers: [.command, .shift])
+                .disabled(activeSession == nil || activeSession?.isObserveOnly == true)
+
+                Button(AppLocalization.string(activeSession?.isRemoteAudioMuted == true ? "Unmute Remote Audio" : "Mute Remote Audio")) {
+                    activeSession?.toggleRemoteAudioMute()
+                }
+                .keyboardShortcut("m", modifiers: [.command, .shift])
+                .disabled(activeSession == nil || activeSession?.isRDP != true || activeSession?.isRemoteAudioEnabled != true)
+
+                Divider()
+
+                Button(AppLocalization.string("Reconnect")) {
+                    activeSession?.reconnectSession()
+                }
+                .keyboardShortcut("r", modifiers: [.command])
+                .disabled(activeSession == nil)
+
+                Button(AppLocalization.string("Disconnect")) {
+                    guard let id = sessionRegistry.activeSessionID else { return }
+                    SessionWindowManager.shared.close(id)
+                }
+                .keyboardShortcut("w", modifiers: [.command, .shift])
+                .disabled(activeSession == nil)
+            }
         }
         #endif
 
@@ -49,6 +187,15 @@ struct AetherScreensMainApp: App {
             MenuBarQuickConnectView()
         }
         #endif
+    }
+    private func focusLibraryWindow() {
+        NSApplication.shared.activate(ignoringOtherApps: true)
+        if let window = NSApplication.shared.windows.first(where: {
+            $0.canBecomeMain && !SessionWindowManager.shared.isManagedWindow($0)
+        }) {
+            if window.isMiniaturized { window.deminiaturize(nil) }
+            window.makeKeyAndOrderFront(nil)
+        }
     }
 }
 
@@ -79,7 +226,10 @@ private struct MenuBarQuickConnectView: View {
                             NSApplication.shared.activate(ignoringOtherApps: true)
                             SessionWindowManager.shared.focus(entry.id)
                         } label: {
-                            Label(entry.title, systemImage: "display")
+                            Label(
+                                entry.viewModel.isObserveOnly ? "\(entry.title) · \(AppLocalization.string("Observe"))" : entry.title,
+                                systemImage: entry.viewModel.isObserveOnly ? "eye" : "display"
+                            )
                         }
                     }
                 }

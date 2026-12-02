@@ -22,10 +22,14 @@ public struct AddDeviceSheet: View {
     @State private var curtainOnConnect = false
     @State private var curtainMessage = ""
     @State private var desktopResolution = "1920x1080"
+    @State private var customWidth = "1920"
+    @State private var customHeight = "1080"
     @State private var remoteAudioEnabled = true
     @State private var autoFitResolution = false
     @State private var sharedDirectoryPath = ""
     @State private var sharedDirectoryReadOnly = false
+    @State private var defaultObserveOnly = false
+    @State private var scalingOverride: ComputerScalingOverride = .appDefault
     @State private var saveComputer = false
     @State private var sshDraft = SSHConnectionDraft()
     @State private var saveError: String?
@@ -36,9 +40,30 @@ public struct AddDeviceSheet: View {
         self.onQuickConnect = nil
     }
 
-    public init(viewModel: DeviceListViewModel, onQuickConnect: @escaping (ConnectionRequest, Bool) throws -> Void) {
+    public init(
+        viewModel: DeviceListViewModel,
+        initialHost: String = "",
+        initialPort: String = "",
+        initialProtocol: RemoteDevice.RemoteProtocol? = nil,
+        onQuickConnect: @escaping (ConnectionRequest, Bool) throws -> Void
+    ) {
         self.viewModel = viewModel
         self.onQuickConnect = onQuickConnect
+        let trimmedHost = initialHost.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedHost.isEmpty {
+            _host = State(initialValue: trimmedHost)
+        }
+        if !initialPort.isEmpty {
+            _portString = State(initialValue: initialPort)
+        } else if initialProtocol == .rdp {
+            _portString = State(initialValue: "3389")
+        }
+        if let initialProtocol {
+            _remoteProtocol = State(initialValue: initialProtocol)
+            if initialProtocol == .rdp {
+                _deviceType = State(initialValue: .windows)
+            }
+        }
     }
 
     private var isQuickConnect: Bool { onQuickConnect != nil }
@@ -49,9 +74,13 @@ public struct AddDeviceSheet: View {
             .split(separator: ",")
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
-        let dims = desktopResolution.split(separator: "x").compactMap { Int($0) }
-        let dw = remoteProtocol == .rdp ? (dims.count == 2 ? dims[0] : 1920) : nil
-        let dh = remoteProtocol == .rdp ? (dims.count == 2 ? dims[1] : 1080) : nil
+        let dims = RDPResolutionPickerSection.resolvedDimensions(
+            selection: desktopResolution,
+            customWidth: customWidth,
+            customHeight: customHeight
+        )
+        let dw = remoteProtocol == .rdp ? dims.width : nil
+        let dh = remoteProtocol == .rdp ? dims.height : nil
         let audio = remoteProtocol == .rdp ? remoteAudioEnabled : nil
         let autoFit = remoteProtocol == .rdp ? autoFitResolution : nil
         let sharedDir = remoteProtocol == .rdp ? sharedDirectoryPath : nil
@@ -66,8 +95,10 @@ public struct AddDeviceSheet: View {
                           wakeBeforeConnect: wakeBeforeConnect, sharedDirectoryPath: sharedDir,
                           sharedDirectoryReadOnly: remoteProtocol == .rdp ? sharedDirectoryReadOnly : nil,
                           notes: includesSavedDetails ? notes : nil,
-                          curtainOnConnect: includesSavedDetails && curtainOnConnect ? true : nil,
-                          curtainMessage: includesSavedDetails && curtainOnConnect ? curtainMessage : nil)
+                          curtainOnConnect: (includesSavedDetails && remoteProtocol == .rfb && curtainOnConnect) ? true : nil,
+                          curtainMessage: (includesSavedDetails && remoteProtocol == .rfb && curtainOnConnect) ? curtainMessage : nil,
+                          defaultObserveOnly: includesSavedDetails && defaultObserveOnly ? true : nil,
+                          defaultScalingMode: includesSavedDetails ? scalingOverride.scalingMode : nil)
     }
 
     public var body: some View {
@@ -133,21 +164,25 @@ public struct AddDeviceSheet: View {
                     }
 
                     if remoteProtocol == .rdp {
-                        Picker(AppLocalization.string("Resolution"), selection: $desktopResolution) {
-                            Text(AppLocalization.string("1920 × 1080 (1080p Full HD)")).tag("1920x1080")
-                            Text(AppLocalization.string("2560 × 1440 (2K QHD)")).tag("2560x1440")
-                            Text(AppLocalization.string("1680 × 1050 (16:10)")).tag("1680x1050")
-                            Text(AppLocalization.string("1280 × 720 (720p HD)")).tag("1280x720")
-                            Text(AppLocalization.string("3840 × 2160 (4K UHD)")).tag("3840x2160")
-                        }
+                        RDPResolutionPickerSection(
+                            selection: $desktopResolution,
+                            customWidth: $customWidth,
+                            customHeight: $customHeight
+                        )
                         Toggle(AppLocalization.string("Auto-Fit Resolution"), isOn: $autoFitResolution)
                         Toggle(AppLocalization.string("Remote Audio Playback"), isOn: $remoteAudioEnabled)
-                        TextField(AppLocalization.string("Shared Folder Path (Optional)"), text: $sharedDirectoryPath)
-                            .autocorrectionDisabled()
-                        if !sharedDirectoryPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                            Toggle(AppLocalization.string("Share as Read-Only"), isOn: $sharedDirectoryReadOnly)
-                        }
+                        RDPSharedFolderFields(
+                            sharedDirectoryPath: $sharedDirectoryPath,
+                            sharedDirectoryReadOnly: $sharedDirectoryReadOnly
+                        )
                     }
+                    ConnectionProbeButtonRow(
+                        host: host,
+                        portString: portString,
+                        deviceType: deviceType,
+                        remoteProtocol: remoteProtocol,
+                        ssh: sshDraft.settings
+                    )
                 }
 
                 Section(
@@ -188,9 +223,17 @@ public struct AddDeviceSheet: View {
                             #endif
                         TextField(AppLocalization.string("Notes (Optional)"), text: $notes)
                             .accessibilityIdentifier("add-notes-input")
-                        Toggle(AppLocalization.string("Enable Curtain Mode on Connect"), isOn: $curtainOnConnect)
-                        if curtainOnConnect {
-                            TextField(AppLocalization.string("Curtain Message (Optional)"), text: $curtainMessage)
+                        Toggle(AppLocalization.string("Start in Observe Only Mode"), isOn: $defaultObserveOnly)
+                        Picker(AppLocalization.string("Default Scaling"), selection: $scalingOverride) {
+                            ForEach(ComputerScalingOverride.allCases) { option in
+                                Text(AppLocalization.string(option.rawValue)).tag(option)
+                            }
+                        }
+                        if remoteProtocol == .rfb {
+                            Toggle(AppLocalization.string("Enable Curtain Mode on Connect"), isOn: $curtainOnConnect)
+                            if curtainOnConnect {
+                                TextField(AppLocalization.string("Curtain Message (Optional)"), text: $curtainMessage)
+                            }
                         }
                     }
 

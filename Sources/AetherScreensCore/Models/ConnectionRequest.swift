@@ -21,7 +21,9 @@ public struct ConnectionRequest {
                   sharedDirectoryReadOnly: Bool? = nil,
                   notes: String? = nil,
                   curtainOnConnect: Bool? = nil,
-                  curtainMessage: String? = nil) {
+                  curtainMessage: String? = nil,
+                  defaultObserveOnly: Bool? = nil,
+                  defaultScalingMode: RemoteDevice.DisplayScalingMode? = nil) {
         var address = host.trimmingCharacters(in: .whitespacesAndNewlines)
         if address.hasPrefix("[") && address.hasSuffix("]") {
             address = String(address.dropFirst().dropLast())
@@ -61,6 +63,8 @@ public struct ConnectionRequest {
                               sharedDirectoryReadOnly: (sharedDir?.isEmpty == false) ? sharedDirectoryReadOnly : nil,
                               notes: (trimmedNotes?.isEmpty == false) ? trimmedNotes : nil,
                               curtainOnConnect: curtainOnConnect == true ? true : nil,
-                              curtainMessage: (trimmedCurtainMsg?.isEmpty == false) ? trimmedCurtainMsg : nil)
+                              curtainMessage: (trimmedCurtainMsg?.isEmpty == false) ? trimmedCurtainMsg : nil,
+                              defaultObserveOnly: defaultObserveOnly == true ? true : nil,
+                              defaultScalingMode: defaultScalingMode)
     }
 }

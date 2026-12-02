@@ -172,6 +172,8 @@ public final class SessionViewModel: ObservableObject, Identifiable {
     private var macAccountContinuation: ((String?, String?) -> Void)?
 
     @Published public var actualSizeZoomScale: CGFloat = 2
+    public let preferredScalingMode: RemoteDevice.DisplayScalingMode
+    private var hasAppliedInitialScalingMode = false
     @Published public var isPanningViewport: Bool = false {
         didSet {
             if isPanningViewport {
@@ -247,12 +249,16 @@ public final class SessionViewModel: ObservableObject, Identifiable {
                 displayQualityStore: DisplayQualityStore = .shared,
                 sshCredentials: SSHCredentialStore = .shared,
                 sshTrust: SSHHostTrustStore = .shared,
-                initialSSHPassword: String? = nil, initialSSHPrivateKey: Data? = nil) {
+                initialSSHPassword: String? = nil, initialSSHPrivateKey: Data? = nil,
+                sessionPreferences: AppSessionPreferences? = nil) {
         self.device = device
         self.sshCredentials = sshCredentials
         self.sshTrust = sshTrust
         self.initialSSHPassword = initialSSHPassword
         self.initialSSHPrivateKey = initialSSHPrivateKey
+        let prefs = sessionPreferences ?? AppSessionPreferences.shared
+        self.preferredScalingMode = device.defaultScalingMode ?? prefs.defaultScalingMode
+        let initialObserveOnly = device.defaultObserveOnly ?? prefs.defaultObserveOnly
         self.isTemporary = isTemporary
         self.deviceStore = deviceStore
         self.keyboardStore = keyboardStore
@@ -361,7 +367,33 @@ public final class SessionViewModel: ObservableObject, Identifiable {
         renderer?.framebuffer = device.remoteProtocol == .rdp ? (self.rdpClient?.framebuffer ?? rfb.framebuffer) : rfb.framebuffer
         self.metalRenderer = renderer
 
+        if initialObserveOnly {
+            self.isObserveOnly = true
+        }
         setupBindings()
+    }
+
+    public func applyInitialScalingModeIfNeeded() {
+        guard hasReceivedFirstFrame else { return }
+        if preferredScalingMode == .actualSize && !hasAppliedInitialScalingMode && zoomScale == 1.0 {
+            zoomScale = actualSizeZoomScale
+        }
+    }
+
+    public func updateMeasuredActualSizeZoomScale(_ measured: CGFloat) {
+        let clamped = max(1, measured)
+        if abs(actualSizeZoomScale - clamped) > 0.001 {
+            actualSizeZoomScale = clamped
+        }
+        guard hasReceivedFirstFrame, !hasAppliedInitialScalingMode else { return }
+        hasAppliedInitialScalingMode = true
+        if preferredScalingMode == .actualSize {
+            zoomScale = clamped
+        }
+    }
+
+    public func markUserAdjustedZoom() {
+        hasAppliedInitialScalingMode = true
     }
 
     private func setupBindings() {
@@ -538,6 +570,7 @@ public final class SessionViewModel: ObservableObject, Identifiable {
                     self.hasReceivedFirstFrame = true
                     self.reconnectPolicy.receivedDesktop()
                     self.cancelAutomaticReconnect()
+                    self.applyInitialScalingModeIfNeeded()
                 }
                 if self.downloadProgress != nil { self.downloadProgress = nil }
                 if self.metalRenderer == nil {
@@ -658,6 +691,7 @@ public final class SessionViewModel: ObservableObject, Identifiable {
                     self.hasReceivedFirstFrame = true
                     self.reconnectPolicy.receivedDesktop()
                     self.cancelAutomaticReconnect()
+                    self.applyInitialScalingModeIfNeeded()
                 }
                 if self.downloadProgress != nil { self.downloadProgress = nil }
                 if self.metalRenderer == nil {

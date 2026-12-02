@@ -107,6 +107,28 @@ final class LiveGUIAcceptanceTests: XCTestCase {
             filename: "gui_bulk_tag_en.png"
         )
 
+        try await snapshotWindow(
+            QuickSwitcherView(
+                viewModel: listVM,
+                onFocusSession: { _ in },
+                onConnectDevice: { _, _ in },
+                onConnectNearby: { _ in },
+                onQuickAddressConnect: { _, _, _ in }
+            ).tint(.blue),
+            title: "Quick Switcher",
+            size: NSSize(width: 540, height: 400),
+            filename: "gui_quick_switcher_en.png"
+        )
+
+        if let firstDevice = listVM.devices.first {
+            try await snapshotWindow(
+                EditDeviceSheet(device: firstDevice, viewModel: listVM).tint(.blue),
+                title: "Edit Computer",
+                size: NSSize(width: 540, height: 660),
+                filename: "gui_edit_inspector_en.png"
+            )
+        }
+
         AppLanguageSettings.shared.language = .simplifiedChinese
         try await snapshotWindow(
             TailscaleSettingsSheet(viewModel: listVM).tint(.blue),

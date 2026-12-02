@@ -10,6 +10,11 @@ public final class SessionWindowManager: NSObject, NSWindowDelegate {
     private let registry = SessionRegistry.shared
     private var controllers: [UUID: NSWindowController] = [:]
     private var auxiliaryControllers: [String: NSWindowController] = [:]
+    private var programmaticClosingIDs: Set<UUID> = []
+
+    public var focusedSession: SessionViewModel? {
+        registry.activeSessionID.flatMap { registry.session(for: $0) }
+    }
 
     /// Only the minimum size constrains the window. The default options also apply the content's
     /// intrinsic size, so a wide child (such as the keyboard toolbar) would resize and move the window.
@@ -32,13 +37,20 @@ public final class SessionWindowManager: NSObject, NSWindowDelegate {
                               styleMask: [.titled, .closable, .miniaturizable, .resizable],
                               backing: .buffered, defer: false)
         window.title = registry.sessions.first(where: { $0.id == id })?.title ?? registered.device.name
+        window.subtitle = Self.windowSubtitle(for: registered)
+        window.tabbingIdentifier = "com.aethernative.aetherscreens.session"
+        window.tabbingMode = AppSessionPreferences.shared.preferTabbedSessionWindows ? .preferred : .disallowed
         window.minSize = NSSize(width: 800, height: 560)
         window.isReleasedWhenClosed = false
         window.contentView = Self.makeHostingView(content)
         window.delegate = self
         window.center()
         if let previous = controllers.values.first?.window {
-            _ = window.cascadeTopLeft(from: NSPoint(x: previous.frame.minX + 24, y: previous.frame.maxY - 24))
+            if AppSessionPreferences.shared.preferTabbedSessionWindows {
+                previous.addTabbedWindow(window, ordered: .above)
+            } else {
+                _ = window.cascadeTopLeft(from: NSPoint(x: previous.frame.minX + 24, y: previous.frame.maxY - 24))
+            }
         }
         let controller = NSWindowController(window: window)
         controllers[id] = controller
@@ -47,6 +59,17 @@ public final class SessionWindowManager: NSObject, NSWindowDelegate {
         registry.activate(id)
         registered.startSession()
         return id
+    }
+
+    static func windowSubtitle(for session: SessionViewModel) -> String {
+        let proto = session.device.remoteProtocol.rawValue
+        let res = session.remoteDesktopSize != .zero
+            ? "\(Int(session.remoteDesktopSize.width))×\(Int(session.remoteDesktopSize.height))"
+            : nil
+        var parts = [proto]
+        if session.isObserveOnly { parts.append(AppLocalization.string("Observe Only")) }
+        if let res { parts.append(res) }
+        return parts.joined(separator: " · ")
     }
 
     public func focus(_ id: UUID) {
@@ -64,8 +87,36 @@ public final class SessionWindowManager: NSObject, NSWindowDelegate {
 
     public func close(_ id: UUID) {
         if let window = controllers[id]?.window {
+            programmaticClosingIDs.insert(id)
             window.close()
         }
+    }
+
+    public func refreshWindowMetadata(for session: SessionViewModel) {
+        guard let window = window(for: session) else { return }
+        window.subtitle = Self.windowSubtitle(for: session)
+    }
+
+    public func windowShouldClose(_ sender: NSWindow) -> Bool {
+        guard let id = controllers.first(where: { $0.value.window === sender })?.key else {
+            return true
+        }
+        if programmaticClosingIDs.remove(id) != nil {
+            return true
+        }
+        guard AppSessionPreferences.shared.confirmBeforeClosingActiveSession,
+              ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil,
+              let session = registry.session(for: id),
+              session.sessionState == .connected else {
+            return true
+        }
+        let alert = NSAlert()
+        alert.messageText = AppLocalization.format("Disconnect from \"%@\"?", session.device.name)
+        alert.informativeText = AppLocalization.string("Closing this window will end the active remote session.")
+        alert.alertStyle = .warning
+        alert.addButton(withTitle: AppLocalization.string("Disconnect"))
+        alert.addButton(withTitle: AppLocalization.string("Cancel"))
+        return alert.runModal() == .alertFirstButtonReturn
     }
 
     public func auxiliaryWindowCount(for deviceID: UUID) -> Int {
@@ -198,6 +249,7 @@ public final class SessionWindowManager: NSObject, NSWindowDelegate {
             return
         }
         guard let id = controllers.first(where: { $0.value.window === window })?.key else { return }
+        programmaticClosingIDs.remove(id)
         if let session = registry.remove(id) {
             closeAuxiliaryDisplayWindows(for: session.device.id)
             session.endSession()
@@ -266,7 +318,7 @@ private struct AuxiliaryDisplayWindowView: View {
 
 private struct SessionWindowContent: View {
     @ObservedObject private var languageSettings = AppLanguageSettings.shared
-    let session: SessionViewModel
+    @ObservedObject var session: SessionViewModel
     let close: () -> Void
 
     var body: some View {
@@ -276,6 +328,12 @@ private struct SessionWindowContent: View {
         })
             .environment(\.locale, languageSettings.locale)
             .tint(.blue)
+            .onChange(of: session.isObserveOnly) { _, _ in
+                SessionWindowManager.shared.refreshWindowMetadata(for: session)
+            }
+            .onChange(of: session.remoteDesktopSize) { _, _ in
+                SessionWindowManager.shared.refreshWindowMetadata(for: session)
+            }
     }
 }
 #endif

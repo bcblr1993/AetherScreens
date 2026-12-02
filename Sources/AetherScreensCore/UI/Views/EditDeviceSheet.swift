@@ -25,10 +25,14 @@ public struct EditDeviceSheet: View {
     @State private var curtainOnConnect: Bool = false
     @State private var curtainMessage: String = ""
     @State private var desktopResolution: String = "1920x1080"
+    @State private var customWidth: String = "1920"
+    @State private var customHeight: String = "1080"
     @State private var remoteAudioEnabled: Bool = true
     @State private var autoFitResolution: Bool = false
     @State private var sharedDirectoryPath: String = ""
     @State private var sharedDirectoryReadOnly: Bool = false
+    @State private var defaultObserveOnly: Bool = false
+    @State private var scalingOverride: ComputerScalingOverride = .appDefault
     @State private var sshDraft = SSHConnectionDraft()
     @State private var saveError: String?
 
@@ -40,6 +44,18 @@ public struct EditDeviceSheet: View {
     public var body: some View {
         NavigationStack {
             Form {
+                Section {
+                    DeviceInspectorPreviewHeader(
+                        deviceID: device.id,
+                        name: name,
+                        host: host,
+                        port: portString,
+                        deviceType: deviceType,
+                        remoteProtocol: remoteProtocol,
+                        hasSSH: sshDraft.settings != nil
+                    )
+                }
+
                 Section(header: Text(AppLocalization.string("Device Information"))) {
                     TextField(AppLocalization.string("Name"), text: $name)
                     TextField(AppLocalization.string("Tailscale IP / Host (e.g. 100.80.1.25)"), text: $host)
@@ -79,9 +95,17 @@ public struct EditDeviceSheet: View {
                         #endif
                     TextField(AppLocalization.string("Notes (Optional)"), text: $notes)
                         .accessibilityIdentifier("edit-notes-input")
-                    Toggle(AppLocalization.string("Enable Curtain Mode on Connect"), isOn: $curtainOnConnect)
-                    if curtainOnConnect {
-                        TextField(AppLocalization.string("Curtain Message (Optional)"), text: $curtainMessage)
+                    Toggle(AppLocalization.string("Start in Observe Only Mode"), isOn: $defaultObserveOnly)
+                    Picker(AppLocalization.string("Default Scaling"), selection: $scalingOverride) {
+                        ForEach(ComputerScalingOverride.allCases) { option in
+                            Text(AppLocalization.string(option.rawValue)).tag(option)
+                        }
+                    }
+                    if remoteProtocol == .rfb {
+                        Toggle(AppLocalization.string("Enable Curtain Mode on Connect"), isOn: $curtainOnConnect)
+                        if curtainOnConnect {
+                            TextField(AppLocalization.string("Curtain Message (Optional)"), text: $curtainMessage)
+                        }
                     }
                 }
 
@@ -113,25 +137,25 @@ public struct EditDeviceSheet: View {
                     }
 
                     if remoteProtocol == .rdp {
-                        Picker(AppLocalization.string("Resolution"), selection: $desktopResolution) {
-                            let presets = ["1920x1080", "2560x1440", "1680x1050", "1280x720", "3840x2160"]
-                            if !presets.contains(desktopResolution) {
-                                Text(desktopResolution.replacingOccurrences(of: "x", with: " × ")).tag(desktopResolution)
-                            }
-                            Text(AppLocalization.string("1920 × 1080 (1080p Full HD)")).tag("1920x1080")
-                            Text(AppLocalization.string("2560 × 1440 (2K QHD)")).tag("2560x1440")
-                            Text(AppLocalization.string("1680 × 1050 (16:10)")).tag("1680x1050")
-                            Text(AppLocalization.string("1280 × 720 (720p HD)")).tag("1280x720")
-                            Text(AppLocalization.string("3840 × 2160 (4K UHD)")).tag("3840x2160")
-                        }
+                        RDPResolutionPickerSection(
+                            selection: $desktopResolution,
+                            customWidth: $customWidth,
+                            customHeight: $customHeight
+                        )
                         Toggle(AppLocalization.string("Auto-Fit Resolution"), isOn: $autoFitResolution)
                         Toggle(AppLocalization.string("Remote Audio Playback"), isOn: $remoteAudioEnabled)
-                        TextField(AppLocalization.string("Shared Folder Path (Optional)"), text: $sharedDirectoryPath)
-                            .autocorrectionDisabled()
-                        if !sharedDirectoryPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                            Toggle(AppLocalization.string("Share as Read-Only"), isOn: $sharedDirectoryReadOnly)
-                        }
+                        RDPSharedFolderFields(
+                            sharedDirectoryPath: $sharedDirectoryPath,
+                            sharedDirectoryReadOnly: $sharedDirectoryReadOnly
+                        )
                     }
+                    ConnectionProbeButtonRow(
+                        host: host,
+                        portString: portString,
+                        deviceType: deviceType,
+                        remoteProtocol: remoteProtocol,
+                        ssh: sshDraft.settings
+                    )
                 }
 
                 Section(header: Text(AppLocalization.string("On Disconnect")),
@@ -206,9 +230,13 @@ public struct EditDeviceSheet: View {
                         updatedDev.remoteProtocol = remoteProtocol
                         if remoteProtocol == .rdp {
                             updatedDev.authMethod = .windowsCredentials
-                            let dims = desktopResolution.split(separator: "x").compactMap { Int($0) }
-                            updatedDev.desktopWidth = dims.count == 2 ? dims[0] : 1920
-                            updatedDev.desktopHeight = dims.count == 2 ? dims[1] : 1080
+                            let dims = RDPResolutionPickerSection.resolvedDimensions(
+                                selection: desktopResolution,
+                                customWidth: customWidth,
+                                customHeight: customHeight
+                            )
+                            updatedDev.desktopWidth = dims.width
+                            updatedDev.desktopHeight = dims.height
                             updatedDev.remoteAudioEnabled = remoteAudioEnabled
                             updatedDev.autoFitResolution = autoFitResolution
                             let trimmedShared = sharedDirectoryPath.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -235,9 +263,16 @@ public struct EditDeviceSheet: View {
                             .filter { !$0.isEmpty }
                         let trimmedNotes = notes.trimmingCharacters(in: .whitespacesAndNewlines)
                         updatedDev.notes = trimmedNotes.isEmpty ? nil : trimmedNotes
-                        updatedDev.curtainOnConnect = curtainOnConnect ? true : nil
-                        let trimmedCurtain = curtainMessage.trimmingCharacters(in: .whitespacesAndNewlines)
-                        updatedDev.curtainMessage = (curtainOnConnect && !trimmedCurtain.isEmpty) ? trimmedCurtain : nil
+                        updatedDev.defaultObserveOnly = defaultObserveOnly ? true : nil
+                        updatedDev.defaultScalingMode = scalingOverride.scalingMode
+                        if remoteProtocol == .rfb {
+                            updatedDev.curtainOnConnect = curtainOnConnect ? true : nil
+                            let trimmedCurtain = curtainMessage.trimmingCharacters(in: .whitespacesAndNewlines)
+                            updatedDev.curtainMessage = (curtainOnConnect && !trimmedCurtain.isEmpty) ? trimmedCurtain : nil
+                        } else {
+                            updatedDev.curtainOnConnect = nil
+                            updatedDev.curtainMessage = nil
+                        }
                         
                         let newPassword = isPasswordModified ? (password.isEmpty ? nil : password) : DeviceStore.shared.getPassword(for: device)
                         if isPasswordModified && password.isEmpty {
@@ -274,7 +309,14 @@ public struct EditDeviceSheet: View {
                 deviceType = device.deviceType
                 remoteProtocol = device.remoteProtocol
                 if let dw = device.desktopWidth, let dh = device.desktopHeight {
-                    desktopResolution = "\(dw)x\(dh)"
+                    let res = "\(dw)x\(dh)"
+                    if RDPResolutionPickerSection.presets.contains(res) {
+                        desktopResolution = res
+                    } else {
+                        desktopResolution = RDPResolutionPickerSection.customTag
+                        customWidth = "\(dw)"
+                        customHeight = "\(dh)"
+                    }
                 } else {
                     desktopResolution = "1920x1080"
                 }
@@ -282,6 +324,8 @@ public struct EditDeviceSheet: View {
                 autoFitResolution = device.autoFitResolution ?? false
                 sharedDirectoryPath = device.sharedDirectoryPath ?? ""
                 sharedDirectoryReadOnly = device.sharedDirectoryReadOnly ?? false
+                defaultObserveOnly = device.defaultObserveOnly ?? false
+                scalingOverride = ComputerScalingOverride(mode: device.defaultScalingMode)
                 disconnectAction = DisconnectActionStore.shared.load(for: device.id, type: device.deviceType)
                 macAddress = device.macAddress ?? ""
                 wakeBeforeConnect = device.wakeBeforeConnect ?? false

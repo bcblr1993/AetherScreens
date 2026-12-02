@@ -11,6 +11,7 @@ public struct RemoteDesktopView: View {
     @ObservedObject private var displayManager: MultiDisplayManager
     @ObservedObject private var lockNotice: CurtainModeManager
     @ObservedObject private var appLockService = AppLockService.shared
+    @ObservedObject private var sessionPrefs = AppSessionPreferences.shared
     @Environment(\.dismiss) private var dismiss
     @Environment(\.displayScale) private var displayScale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -54,7 +55,8 @@ public struct RemoteDesktopView: View {
     /// The top bar stays visible whenever the session needs attention or a control it owns is in use.
     private var keepsTopBarVisible: Bool {
         #if os(macOS)
-        return viewModel.sessionState != .connected || !viewModel.hasReceivedFirstFrame
+        return !sessionPrefs.autoHideSessionTopBar
+            || viewModel.sessionState != .connected || !viewModel.hasReceivedFirstFrame
             || viewModel.isAwaitingAutomaticReconnect || viewModel.isObserveOnly || voiceOverEnabled
             || showingLogs || showingKeyboardCustomization || showingDisplayQuality || showingQuickSnippets
             || showingFileUpload || showingFileDownload
@@ -375,6 +377,7 @@ public struct RemoteDesktopView: View {
                     viewModel.panViewport(dx: dx, dy: dy, limitX: limitX, limitY: limitY)
                 },
                 onMagnification: { factor, anchor in
+                    viewModel.markUserAdjustedZoom()
                     let scale = max(1, min(max(4, viewModel.actualSizeZoomScale), viewModel.zoomScale * factor))
                     let offset = ViewportZoom.offset(current: viewModel.viewOffset,
                         oldScale: viewModel.zoomScale, newScale: scale,
@@ -508,7 +511,7 @@ public struct RemoteDesktopView: View {
             return true
         }, isTargeted: { isUploadDropTargeted = $0 })
         .onChange(of: fitScale, initial: true) { _, scale in
-            viewModel.actualSizeZoomScale = max(1, 1 / max(0.001, scale * displayScale))
+            viewModel.updateMeasuredActualSizeZoomScale(1 / max(0.001, scale * displayScale))
         }
         .onChange(of: CGSize(width: limitX, height: limitY), initial: true) { _, limits in
             // Persist the visible clamp after zoom, rotation or display changes;
@@ -855,12 +858,25 @@ public struct RemoteDesktopView: View {
             .clipShape(Capsule())
 
             #if os(macOS)
-            PerformanceHUDView(metrics: viewModel.metrics, isTailscale: viewModel.device.isTailscaleNode)
+            if sessionPrefs.showPerformanceHUD {
+                PerformanceHUDView(metrics: viewModel.metrics, isTailscale: viewModel.device.isTailscaleNode)
+            }
             #endif
 
             Spacer()
 
             #if os(macOS)
+            macObserveToggleButton
+
+            quickActionsMenu
+                .labelStyle(.iconOnly)
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .tint(.white)
+                .fixedSize()
+                .frame(width: 34, height: 34)
+                .help(AppLocalization.string("Quick Actions"))
+
             Menu {
                 ForEach(displayManager.availableDisplays) { display in
                     Button {
@@ -1042,17 +1058,21 @@ public struct RemoteDesktopView: View {
                 }
                 #endif
                 Button(AppLocalization.string("Fit to Window")) {
+                    viewModel.markUserAdjustedZoom()
                     viewModel.zoomScale = 1
                     viewModel.viewOffset = .zero
                     viewModel.isPanningViewport = false
                 }
                 Button(AppLocalization.string("Actual Size")) {
+                    viewModel.markUserAdjustedZoom()
                     viewModel.zoomScale = viewModel.actualSizeZoomScale
                 }
                 Button(AppLocalization.string("Zoom In")) {
+                    viewModel.markUserAdjustedZoom()
                     viewModel.zoomScale = min(max(4, viewModel.actualSizeZoomScale), viewModel.zoomScale * 1.25)
                 }
                 Button(AppLocalization.string("Zoom Out")) {
+                    viewModel.markUserAdjustedZoom()
                     viewModel.zoomScale = max(1, viewModel.zoomScale / 1.25)
                     if viewModel.zoomScale == 1 {
                         viewModel.viewOffset = .zero
@@ -1129,9 +1149,47 @@ public struct RemoteDesktopView: View {
         .buttonStyle(ControlPressStyle())
         .padding(.horizontal, 12)
         .padding(.vertical, 7)
-        .background(.black.opacity(0.72), in: Capsule())
+        .background(floatingTopBarBackground)
+        .overlay {
+            Capsule().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.75)
+        }
+        .shadow(color: .black.opacity(0.32), radius: 12, y: 4)
         .padding(.horizontal, 12)
     }
+
+    private var floatingTopBarBackground: some View {
+        ZStack {
+            Capsule().fill(.ultraThinMaterial)
+            Capsule().fill(Color.black.opacity(0.68))
+        }
+    }
+
+    #if os(macOS)
+    private var macObserveToggleButton: some View {
+        let observing = viewModel.isObserveOnly
+        let fg: Color = observing ? .orange : .white
+        let bg: Color = observing ? .orange.opacity(0.22) : .clear
+        return Button {
+            viewModel.isObserveOnly.toggle()
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: observing ? "eye.fill" : "eye")
+                    .font(.system(size: 12, weight: .semibold))
+                if observing {
+                    Text(AppLocalization.string("Observe"))
+                        .font(.system(size: 11, weight: .semibold))
+                }
+            }
+            .foregroundStyle(fg)
+            .padding(.horizontal, observing ? 9 : 0)
+            .frame(minWidth: 32, minHeight: 32)
+            .background(bg, in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .help(AppLocalization.string(observing ? "Switch to Control Mode" : "Switch to Observe Only Mode"))
+        .accessibilityLabel(AppLocalization.string("Observe Only"))
+    }
+    #endif
 
     private func controlIcon(_ symbol: String) -> some View {
         Image(systemName: symbol)

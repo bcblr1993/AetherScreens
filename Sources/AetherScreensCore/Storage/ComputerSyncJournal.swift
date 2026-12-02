@@ -26,6 +26,8 @@ public struct ComputerSyncMetadata: Codable, Equatable, Sendable {
     public var notes: String?
     public var curtainOnConnect: Bool?
     public var curtainMessage: String?
+    public var defaultObserveOnly: Bool?
+    public var defaultScalingMode: RemoteDevice.DisplayScalingMode?
 
     public init(device: RemoteDevice) {
         id = device.id; name = device.name; host = device.host; port = device.port
@@ -44,6 +46,8 @@ public struct ComputerSyncMetadata: Codable, Equatable, Sendable {
         notes = device.notes
         curtainOnConnect = device.curtainOnConnect
         curtainMessage = device.curtainMessage
+        defaultObserveOnly = device.defaultObserveOnly
+        defaultScalingMode = device.defaultScalingMode
     }
 
     fileprivate var isValid: Bool {

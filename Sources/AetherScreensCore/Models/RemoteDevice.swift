@@ -37,6 +37,11 @@ public struct RemoteDevice: Codable, Identifiable, Equatable, Sendable {
         case none = "None"
     }
 
+    public enum DisplayScalingMode: String, Codable, CaseIterable, Sendable {
+        case fit = "Fit to Window"
+        case actualSize = "Actual Size"
+    }
+
     public let id: UUID
     public var name: String
     public var host: String
@@ -62,6 +67,8 @@ public struct RemoteDevice: Codable, Identifiable, Equatable, Sendable {
     public var notes: String?
     public var curtainOnConnect: Bool?
     public var curtainMessage: String?
+    public var defaultObserveOnly: Bool?
+    public var defaultScalingMode: DisplayScalingMode?
 
     public init(
         id: UUID = UUID(),
@@ -88,7 +95,9 @@ public struct RemoteDevice: Codable, Identifiable, Equatable, Sendable {
         sharedDirectoryReadOnly: Bool? = nil,
         notes: String? = nil,
         curtainOnConnect: Bool? = nil,
-        curtainMessage: String? = nil
+        curtainMessage: String? = nil,
+        defaultObserveOnly: Bool? = nil,
+        defaultScalingMode: DisplayScalingMode? = nil
     ) {
         self.id = id
         self.name = name
@@ -115,10 +124,12 @@ public struct RemoteDevice: Codable, Identifiable, Equatable, Sendable {
         self.notes = notes
         self.curtainOnConnect = curtainOnConnect
         self.curtainMessage = curtainMessage
+        self.defaultObserveOnly = defaultObserveOnly
+        self.defaultScalingMode = defaultScalingMode
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, name, host, port, deviceType, remoteProtocol, authMethod, username, isOnline, lastConnected, isTailscaleNode, macAddress, ssh, isFavorite, tags, desktopWidth, desktopHeight, remoteAudioEnabled, autoFitResolution, wakeBeforeConnect, sharedDirectoryPath, sharedDirectoryReadOnly, notes, curtainOnConnect, curtainMessage
+        case id, name, host, port, deviceType, remoteProtocol, authMethod, username, isOnline, lastConnected, isTailscaleNode, macAddress, ssh, isFavorite, tags, desktopWidth, desktopHeight, remoteAudioEnabled, autoFitResolution, wakeBeforeConnect, sharedDirectoryPath, sharedDirectoryReadOnly, notes, curtainOnConnect, curtainMessage, defaultObserveOnly, defaultScalingMode
     }
 
     public init(from decoder: Decoder) throws {
@@ -150,6 +161,8 @@ public struct RemoteDevice: Codable, Identifiable, Equatable, Sendable {
         self.notes = try container.decodeIfPresent(String.self, forKey: .notes)
         self.curtainOnConnect = try container.decodeIfPresent(Bool.self, forKey: .curtainOnConnect)
         self.curtainMessage = try container.decodeIfPresent(String.self, forKey: .curtainMessage)
+        self.defaultObserveOnly = try container.decodeIfPresent(Bool.self, forKey: .defaultObserveOnly)
+        self.defaultScalingMode = try container.decodeIfPresent(DisplayScalingMode.self, forKey: .defaultScalingMode)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -179,6 +192,8 @@ public struct RemoteDevice: Codable, Identifiable, Equatable, Sendable {
         try container.encodeIfPresent(notes, forKey: .notes)
         try container.encodeIfPresent(curtainOnConnect, forKey: .curtainOnConnect)
         try container.encodeIfPresent(curtainMessage, forKey: .curtainMessage)
+        try container.encodeIfPresent(defaultObserveOnly, forKey: .defaultObserveOnly)
+        try container.encodeIfPresent(defaultScalingMode, forKey: .defaultScalingMode)
     }
 
     /// Creates a RemoteDevice from a Tailscale node

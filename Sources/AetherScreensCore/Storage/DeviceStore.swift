@@ -168,7 +168,9 @@ public final class DeviceStore: @unchecked Sendable {
             sharedDirectoryReadOnly: device.sharedDirectoryReadOnly,
             notes: device.notes,
             curtainOnConnect: device.curtainOnConnect,
-            curtainMessage: device.curtainMessage
+            curtainMessage: device.curtainMessage,
+            defaultObserveOnly: device.defaultObserveOnly,
+            defaultScalingMode: device.defaultScalingMode
         )
         devices.append(cloned)
         persist()
@@ -285,7 +287,9 @@ public final class DeviceStore: @unchecked Sendable {
                     sharedDirectoryReadOnly: item.sharedDirectoryReadOnly ?? existing.sharedDirectoryReadOnly,
                     notes: item.notes ?? existing.notes,
                     curtainOnConnect: item.curtainOnConnect ?? existing.curtainOnConnect,
-                    curtainMessage: item.curtainMessage ?? existing.curtainMessage
+                    curtainMessage: item.curtainMessage ?? existing.curtainMessage,
+                    defaultObserveOnly: item.defaultObserveOnly ?? existing.defaultObserveOnly,
+                    defaultScalingMode: item.defaultScalingMode ?? existing.defaultScalingMode
                 )
                 devices[idx] = merged
                 ThumbnailStore.shared.allowThumbnails(for: existing.id)
@@ -501,6 +505,8 @@ public final class DeviceStore: @unchecked Sendable {
             let notes = metadata.notes ?? local?.notes
             let curtainOnConnect = metadata.curtainOnConnect ?? local?.curtainOnConnect
             let curtainMessage = metadata.curtainMessage ?? local?.curtainMessage
+            let defaultObserveOnly = metadata.defaultObserveOnly ?? local?.defaultObserveOnly
+            let defaultScalingMode = metadata.defaultScalingMode ?? local?.defaultScalingMode
             let device = RemoteDevice(
                 id: metadata.id, name: metadata.name, host: metadata.host, port: metadata.port,
                 deviceType: metadata.deviceType,
@@ -521,7 +527,9 @@ public final class DeviceStore: @unchecked Sendable {
                 sharedDirectoryReadOnly: sharedDirectoryReadOnly,
                 notes: notes,
                 curtainOnConnect: curtainOnConnect,
-                curtainMessage: curtainMessage)
+                curtainMessage: curtainMessage,
+                defaultObserveOnly: defaultObserveOnly,
+                defaultScalingMode: defaultScalingMode)
             if let index { candidate[index] = device }
             else { candidate.append(device) }
         }

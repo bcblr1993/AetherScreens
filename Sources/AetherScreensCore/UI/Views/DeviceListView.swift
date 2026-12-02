@@ -9,6 +9,7 @@ public enum DeviceCategory: String, CaseIterable, Identifiable, Sendable {
     case tailscale = "Tailscale Nodes"
     case mac = "Macs"
     case windows = "Windows PCs"
+    case linux = "Linux"
 
     public var id: String { rawValue }
 
@@ -20,6 +21,7 @@ public enum DeviceCategory: String, CaseIterable, Identifiable, Sendable {
         case .tailscale: return "point.3.connected.trianglepath.dotted"
         case .mac: return "apple.logo"
         case .windows: return "pc"
+        case .linux: return "terminal.fill"
         }
     }
 
@@ -32,6 +34,7 @@ public enum DeviceCategory: String, CaseIterable, Identifiable, Sendable {
         case .tailscale: return device.isTailscaleNode
         case .mac: return device.deviceType == .mac
         case .windows: return device.deviceType == .windows
+        case .linux: return device.deviceType == .linux
         }
     }
 }
@@ -42,10 +45,16 @@ public struct DeviceListView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject private var languageSettings = AppLanguageSettings.shared
     @ObservedObject private var appLockService = AppLockService.shared
+    @ObservedObject private var sessionPrefs = AppSessionPreferences.shared
     @StateObject private var viewModel = DeviceListViewModel()
     @State private var selectedCategory: DeviceCategory = .all
     @State private var showingAddSheet = false
     @State private var showingQuickConnectSheet = false
+    @State private var showingQuickSwitcher = false
+    @State private var quickConnectDraftHost = ""
+    @State private var quickConnectDraftPort = ""
+    @State private var quickConnectDraftProtocol: RemoteDevice.RemoteProtocol? = nil
+    @State private var hasAutoProbed = false
     @State private var pendingQuickSession: SessionViewModel?
     @State private var showingSettingsSheet = false
     @State private var activeSessionVM: SessionViewModel?
@@ -102,6 +111,20 @@ public struct DeviceListView: View {
         .sheet(isPresented: $showingBulkTagSheet) {
             BulkTagSheet(viewModel: viewModel)
         }
+        .sheet(isPresented: $showingQuickSwitcher) {
+            QuickSwitcherView(
+                viewModel: viewModel,
+                onFocusSession: { id in SessionWindowManager.shared.focus(id) },
+                onConnectDevice: { device, observeOnly in openSession(for: device, observeOnly: observeOnly) },
+                onConnectNearby: { mac in viewModel.addDiscoveredMac(mac) },
+                onQuickAddressConnect: { host, port, proto in
+                    quickConnectDraftHost = host
+                    quickConnectDraftPort = port
+                    quickConnectDraftProtocol = proto
+                    showingQuickConnectSheet = true
+                }
+            )
+        }
         #else
         NavigationStack {
             mainGridView
@@ -145,6 +168,22 @@ public struct DeviceListView: View {
                 .sheet(isPresented: $showingBulkTagSheet) {
                     BulkTagSheet(viewModel: viewModel)
                 }
+                .sheet(isPresented: $showingQuickSwitcher) {
+                    QuickSwitcherView(
+                        viewModel: viewModel,
+                        onFocusSession: { id in
+                            activeSessionVM = sessionRegistry.activate(id)
+                        },
+                        onConnectDevice: { device, observeOnly in openSession(for: device, observeOnly: observeOnly) },
+                        onConnectNearby: { mac in viewModel.addDiscoveredMac(mac) },
+                        onQuickAddressConnect: { host, port, proto in
+                            quickConnectDraftHost = host
+                            quickConnectDraftPort = port
+                            quickConnectDraftProtocol = proto
+                            showingQuickConnectSheet = true
+                        }
+                    )
+                }
         }
         #endif
         }
@@ -159,9 +198,47 @@ public struct DeviceListView: View {
                 }
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for: .aetherNewComputer)) { _ in
+            guard !appLockService.blocksAccess else { return }
+            showingAddSheet = true
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .aetherQuickSwitcher)) { _ in
+            guard !appLockService.blocksAccess else { return }
+            showingQuickSwitcher = true
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .aetherQuickConnect)) { _ in
+            guard !appLockService.blocksAccess else { return }
+            quickConnectDraftHost = ""
+            quickConnectDraftPort = ""
+            quickConnectDraftProtocol = nil
+            showingQuickConnectSheet = true
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .aetherOpenSettings)) { _ in
+            guard !appLockService.blocksAccess else { return }
+            showingSettingsSheet = true
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .aetherSetGridView)) { _ in
+            layoutModeRaw = "grid"
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .aetherSetListView)) { _ in
+            layoutModeRaw = "list"
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .aetherCheckReachability)) { _ in
+            Task { await viewModel.probeSavedDevicesReachability() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .aetherSyncTailscale)) { _ in
+            Task { await viewModel.syncTailscale() }
+        }
         .onAppear {
             if viewModel.syncService.isEnabled {
                 Task { await viewModel.syncService.synchronize() }
+            }
+            if sessionPrefs.autoProbeReachabilityOnLaunch,
+               !hasAutoProbed,
+               !viewModel.devices.isEmpty,
+               ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil {
+                hasAutoProbed = true
+                Task { await viewModel.probeSavedDevicesReachability() }
             }
         }
         .onChange(of: appLockService.blocksAccess) { _, locked in
@@ -182,6 +259,38 @@ public struct DeviceListView: View {
     #if os(macOS)
     private var sidebarContent: some View {
         List(selection: $selectedCategory) {
+            if !sessionRegistry.sessions.isEmpty {
+                Section(AppLocalization.string("Open Sessions")) {
+                    ForEach(sessionRegistry.sessions) { entry in
+                        Button {
+                            SessionWindowManager.shared.focus(entry.id)
+                        } label: {
+                            HStack(spacing: 8) {
+                                Circle()
+                                    .fill(entry.viewModel.sessionState == .connected ? Color.green : Color.orange)
+                                    .frame(width: 7, height: 7)
+                                Text(entry.title)
+                                    .lineLimit(1)
+                                Spacer()
+                                if entry.viewModel.isObserveOnly {
+                                    Image(systemName: "eye")
+                                        .font(.caption2)
+                                        .foregroundStyle(.orange)
+                                }
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .contextMenu {
+                            Button(AppLocalization.string("Focus")) {
+                                SessionWindowManager.shared.focus(entry.id)
+                            }
+                            Button(AppLocalization.string("Disconnect"), role: .destructive) {
+                                SessionWindowManager.shared.close(entry.id)
+                            }
+                        }
+                    }
+                }
+            }
             Section(AppLocalization.string("Library")) {
                 ForEach(DeviceCategory.allCases) { category in
                     // Native sidebar badges keep every count in one style.
@@ -289,6 +398,11 @@ public struct DeviceListView: View {
                     .padding(.horizontal)
                 }
 
+                // Active Sessions Strip
+                if !sessionRegistry.sessions.isEmpty {
+                    activeSessionsStrip
+                }
+
                 // Discovered Nearby Macs (Bonjour) Section
                 if !viewModel.filteredNearbyMacs.isEmpty && (selectedCategory == .all || selectedCategory == .nearby) {
                     nearbyBonjourSection
@@ -305,7 +419,7 @@ public struct DeviceListView: View {
                     VStack(alignment: .leading, spacing: 12) {
                         if !viewModel.filteredNearbyMacs.isEmpty {
                             Text(AppLocalization.string("Your computers"))
-                                .font(.system(size: 16, weight: .semibold))
+                                .font(.system(size: 15, weight: .semibold))
                                 .foregroundColor(.secondary)
                                 .padding(.horizontal, 20)
                         }
@@ -317,7 +431,9 @@ public struct DeviceListView: View {
                                         DeviceListRowView(
                                             device: device,
                                             latencyMs: viewModel.lastProbeLatencyMs[device.id],
+                                            isActiveSession: isDeviceLive(device),
                                             onConnect: { openSession(for: device) },
+                                            onObserve: { openSession(for: device, observeOnly: true) },
                                             onWake: (device.macAddress?.isEmpty == false) ? { viewModel.wakeDevice(device) } : nil,
                                             onEdit: { editingDevice = device }
                                         )
@@ -331,7 +447,10 @@ public struct DeviceListView: View {
                                         DeviceCardView(
                                             device: device,
                                             latencyMs: viewModel.lastProbeLatencyMs[device.id],
+                                            isActiveSession: isDeviceLive(device),
                                             onConnect: { openSession(for: device) },
+                                            onObserve: { openSession(for: device, observeOnly: true) },
+                                            onEdit: { editingDevice = device },
                                             onWake: { viewModel.wakeDevice(device) }
                                         )
                                         .transition(.opacity)
@@ -403,21 +522,61 @@ public struct DeviceListView: View {
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
                 #if os(macOS)
-                libraryUtilityActions
-                    .labelStyle(.iconOnly)
-                Menu {
-                    ForEach(sessionRegistry.sessions) { entry in
-                        Button(entry.title) {
-                            SessionWindowManager.shared.focus(entry.id)
-                        }
-                    }
+                Button {
+                    showingQuickSwitcher = true
                 } label: {
-                    Label(AppLocalization.string("Open Sessions"), systemImage: "display.2")
-                        .labelStyle(.iconOnly)
+                    Image(systemName: "bolt.horizontal.circle")
                 }
-                .accessibilityLabel(AppLocalization.string("Open Sessions"))
-                .help(AppLocalization.string("Open Sessions"))
-                .disabled(sessionRegistry.sessions.isEmpty)
+                .help(AppLocalization.string("Quick Switcher"))
+                .accessibilityLabel(AppLocalization.string("Quick Switcher"))
+
+                if !sessionRegistry.sessions.isEmpty {
+                    Menu {
+                        ForEach(sessionRegistry.sessions) { entry in
+                            Button(entry.title) {
+                                SessionWindowManager.shared.focus(entry.id)
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Circle()
+                                .fill(Color.green)
+                                .frame(width: 7, height: 7)
+                            Text("\(sessionRegistry.sessions.count)")
+                                .font(.system(size: 11, weight: .bold, design: .monospaced))
+                        }
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                    }
+                    .accessibilityLabel(AppLocalization.string("Open Sessions"))
+                    .help(AppLocalization.string("Open Sessions"))
+                }
+
+                // Add Computer Button
+                Button {
+                    showingAddSheet = true
+                } label: {
+                    Image(systemName: "plus")
+                }
+                .help(AppLocalization.string("Add Computer Manually"))
+                .accessibilityLabel(AppLocalization.string("Add Computer"))
+
+                Menu {
+                    Button {
+                        quickConnectDraftHost = ""
+                        quickConnectDraftPort = ""
+                        quickConnectDraftProtocol = nil
+                        showingQuickConnectSheet = true
+                    } label: {
+                        Label(AppLocalization.string("Quick Connect…"), systemImage: "bolt.horizontal")
+                    }
+                    Divider()
+                    libraryUtilityActions
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                }
+                .help(AppLocalization.string("More Actions"))
+                .accessibilityLabel(AppLocalization.string("More Actions"))
                 #else
                 Menu {
                     ForEach(sessionRegistry.sessions) { entry in
@@ -430,10 +589,12 @@ public struct DeviceListView: View {
                 .accessibilityLabel(AppLocalization.string("Open Sessions"))
                 .accessibilityIdentifier("open-sessions")
                 .disabled(sessionRegistry.sessions.isEmpty)
-                #endif
 
                 // Temporary or optionally saved connection
                 Button {
+                    quickConnectDraftHost = ""
+                    quickConnectDraftPort = ""
+                    quickConnectDraftProtocol = nil
                     showingQuickConnectSheet = true
                 } label: {
                     Image(systemName: "bolt.horizontal.circle")
@@ -449,6 +610,7 @@ public struct DeviceListView: View {
                 }
                 .help(AppLocalization.string("Add Computer Manually"))
                 .accessibilityLabel(AppLocalization.string("Add Computer"))
+                #endif
             }
 
             #if canImport(UIKit)
@@ -478,23 +640,6 @@ public struct DeviceListView: View {
     @ViewBuilder
     private var libraryUtilityActions: some View {
         Button {
-            showingLogs = true
-        } label: {
-            Label(AppLocalization.string("Diagnostic Logs"), systemImage: "list.bullet.rectangle")
-        }
-        .help(AppLocalization.string("View Diagnostic Logs"))
-        .accessibilityLabel(AppLocalization.string("Diagnostic Logs"))
-
-        Button {
-            historyFilterDevice = nil
-            showingConnectionHistory = true
-        } label: {
-            Label(AppLocalization.string("Connection History"), systemImage: "clock.arrow.circlepath")
-        }
-        .help(AppLocalization.string("Connection History"))
-        .accessibilityLabel(AppLocalization.string("Connection History"))
-
-        Button {
             Task { await viewModel.syncTailscale() }
         } label: {
             Label(AppLocalization.string(viewModel.isSyncingTailscale ? "Syncing…" : "Sync Tailscale Devices"), systemImage: "arrow.triangle.2.circlepath")
@@ -511,6 +656,54 @@ public struct DeviceListView: View {
         .disabled(viewModel.isProbingReachability || viewModel.devices.isEmpty)
         .help(AppLocalization.string("Check Reachability"))
         .accessibilityLabel(AppLocalization.string("Check Reachability"))
+
+        if !viewModel.devices.isEmpty {
+            Button {
+                showingBulkTagSheet = true
+            } label: {
+                Label(AppLocalization.string("Bulk Tag Computers…"), systemImage: "tag")
+            }
+        }
+
+        if !viewModel.wakeableDevices().isEmpty {
+            Button {
+                _ = viewModel.wakeAllDevices()
+            } label: {
+                Label(AppLocalization.string("Wake All Wakeable Computers"), systemImage: "power")
+            }
+        }
+
+        if viewModel.duplicateDeviceCount > 0 {
+            Button {
+                _ = viewModel.removeDuplicateDevices()
+            } label: {
+                Label(
+                    AppLocalization.format("Remove Duplicate Computers (%d)", viewModel.duplicateDeviceCount),
+                    systemImage: "sparkles"
+                )
+            }
+        }
+
+        Divider()
+
+        Button {
+            historyFilterDevice = nil
+            showingConnectionHistory = true
+        } label: {
+            Label(AppLocalization.string("Connection History"), systemImage: "clock.arrow.circlepath")
+        }
+        .help(AppLocalization.string("Connection History"))
+        .accessibilityLabel(AppLocalization.string("Connection History"))
+
+        Button {
+            showingLogs = true
+        } label: {
+            Label(AppLocalization.string("Diagnostic Logs"), systemImage: "list.bullet.rectangle")
+        }
+        .help(AppLocalization.string("View Diagnostic Logs"))
+        .accessibilityLabel(AppLocalization.string("Diagnostic Logs"))
+
+        Divider()
 
         Menu {
             Button {
@@ -552,24 +745,112 @@ public struct DeviceListView: View {
         .accessibilityLabel(AppLocalization.string("Backup & Restore"))
     }
 
-    // MARK: - Nearby Bonjour Macs Section
+    // MARK: - Active Sessions Strip & Dashboard Header
+
+    private var activeSessionsStrip: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(Color.green)
+                    .frame(width: 8, height: 8)
+                Text(AppLocalization.string("Open Sessions"))
+                    .font(.system(size: 14, weight: .bold))
+                Spacer()
+                Text("\(sessionRegistry.sessions.count)")
+                    .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 20)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 12) {
+                    ForEach(sessionRegistry.sessions) { entry in
+                        HStack(spacing: 10) {
+                            Button {
+                                #if os(macOS)
+                                SessionWindowManager.shared.focus(entry.id)
+                                #else
+                                activeSessionVM = sessionRegistry.activate(entry.id)
+                                #endif
+                            } label: {
+                                HStack(spacing: 10) {
+                                    Circle()
+                                        .fill(entry.viewModel.sessionState == .connected ? Color.green : Color.orange)
+                                        .frame(width: 8, height: 8)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(entry.title)
+                                            .font(.system(size: 13.5, weight: .semibold))
+                                            .foregroundStyle(.primary)
+                                            .lineLimit(1)
+                                        Text("\(entry.viewModel.device.remoteProtocol.rawValue) · \(entry.viewModel.isObserveOnly ? AppLocalization.string("Observe Only") : AppLocalization.string("Control"))")
+                                            .font(.system(size: 11))
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                            }
+                            .buttonStyle(.plain)
+
+                            #if os(macOS)
+                            Button {
+                                SessionWindowManager.shared.close(entry.id)
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.system(size: 14))
+                                    .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                            .help(AppLocalization.string("Disconnect"))
+                            .accessibilityLabel(AppLocalization.string("Disconnect"))
+                            #endif
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .strokeBorder(Color.green.opacity(0.32), lineWidth: 1)
+                        }
+                    }
+                }
+                .padding(.horizontal, 20)
+            }
+        }
+    }
+
+    private var headerTitle: String {
+        if let tag = viewModel.selectedTag {
+            return "#\(tag)"
+        }
+        return AppLocalization.string(selectedCategory.rawValue)
+    }
+
+    private var headerSubtitle: String {
+        let countText = AppLocalization.format(displayedDevices.count == 1 ? "%d computer" : "%d computers", displayedDevices.count)
+        let onlineCount = displayedDevices.filter { viewModel.lastProbeLatencyMs[$0.id] != nil || ($0.isTailscaleNode && $0.isOnline) }.count
+        if onlineCount > 0 {
+            return "\(countText) · \(AppLocalization.format("%d online", onlineCount))"
+        }
+        return countText
+    }
 
     private var dashboardHeader: some View {
         HStack(alignment: .bottom, spacing: 12) {
-            VStack(alignment: .leading, spacing: 5) {
-                Text(AppLocalization.string("WORKSPACE"))
-                    .font(.system(size: 10, weight: .bold, design: .rounded))
-                    .tracking(2)
-                    .foregroundStyle(.secondary)
-                Text(AppLocalization.string("Your screens"))
-                    .font(.system(size: 30, weight: .bold, design: .rounded))
-                    .tracking(-0.7)
-                Text(AppLocalization.string("Connect to your computers from anywhere."))
+            VStack(alignment: .leading, spacing: 4) {
+                Text(headerTitle)
+                    .font(.system(size: 26, weight: .bold, design: .rounded))
+                    .tracking(-0.5)
+                Text(headerSubtitle)
                     .font(.system(size: 13))
                     .foregroundStyle(.secondary)
             }
             Spacer(minLength: 0)
             HStack(spacing: 8) {
+                if viewModel.isProbingReachability {
+                    ProgressView()
+                        .controlSize(.small)
+                        .padding(.trailing, 4)
+                }
+
                 Menu {
                     Picker(AppLocalization.string("Smart Filter"), selection: $viewModel.smartFilter) {
                         ForEach(DeviceListViewModel.SmartFilter.allCases) { filter in
@@ -638,13 +919,6 @@ public struct DeviceListView: View {
                 .buttonStyle(.plain)
                 .help(AppLocalization.string(isListLayout ? "Switch to Grid View" : "Switch to List View"))
                 .accessibilityLabel(AppLocalization.string(isListLayout ? "Switch to Grid View" : "Switch to List View"))
-
-                Text(AppLocalization.format(displayedDevices.count == 1 ? "%d computer" : "%d computers", displayedDevices.count))
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 11)
-                    .padding(.vertical, 7)
-                    .background(.regularMaterial, in: Capsule())
             }
         }
         .padding(.horizontal, 20)
@@ -714,6 +988,12 @@ public struct DeviceListView: View {
             openSession(for: device)
         } label: {
             Label(AppLocalization.string("Connect"), systemImage: "arrow.up.right.video")
+        }
+
+        Button {
+            openSession(for: device, observeOnly: true)
+        } label: {
+            Label(AppLocalization.string("Connect in Observe Mode"), systemImage: "eye")
         }
 
         #if os(macOS)
@@ -814,43 +1094,56 @@ public struct DeviceListView: View {
             ScrollView(.horizontal, showsIndicators: Self.showsHorizontalScroller) {
                 HStack(spacing: 12) {
                     ForEach(viewModel.filteredNearbyMacs) { discovered in
-                        Button {
-                            viewModel.addDiscoveredMac(discovered)
-                        } label: {
-                            HStack(spacing: 10) {
-                                Image(systemName: "apple.logo")
-                                    .font(.system(size: 20))
-                                    .foregroundColor(.primary)
-
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(discovered.name)
-                                        .font(.system(size: 14, weight: .semibold))
+                        let isSaved = viewModel.isDiscoveredMacSaved(discovered)
+                        HStack(spacing: 8) {
+                            Button {
+                                viewModel.addDiscoveredMac(discovered)
+                            } label: {
+                                HStack(spacing: 10) {
+                                    Image(systemName: "apple.logo")
+                                        .font(.system(size: 18))
                                         .foregroundColor(.primary)
-                                        .lineLimit(1)
-                                    Text(discovered.host)
-                                        .font(.system(size: 11, design: .monospaced))
-                                        .foregroundColor(.secondary)
-                                        .lineLimit(1)
-                                        .truncationMode(.middle)
-                                }
-                                .frame(width: 170, alignment: .leading)
+                                        .frame(width: 28, height: 28)
+                                        .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
 
-                                Image(systemName: "plus.circle.fill")
-                                    .font(.system(size: 16))
-                                    .foregroundColor(.accentColor)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(discovered.name)
+                                            .font(.system(size: 13.5, weight: .semibold))
+                                            .foregroundColor(.primary)
+                                            .lineLimit(1)
+                                        Text(discovered.host)
+                                            .font(.system(size: 11, design: .monospaced))
+                                            .foregroundColor(.secondary)
+                                            .lineLimit(1)
+                                            .truncationMode(.middle)
+                                    }
+                                    .frame(width: 152, alignment: .leading)
+                                }
+                                .contentShape(Rectangle())
                             }
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 10)
-                            .frame(width: 250)
-                            .background(Color.accentColor.opacity(0.08))
-                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    .stroke(Color.accentColor.opacity(0.2), lineWidth: 1)
-                            )
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(AppLocalization.format("Connect to %@", discovered.name))
+
+                            Button {
+                                _ = viewModel.saveDiscoveredMac(discovered)
+                            } label: {
+                                Image(systemName: isSaved ? "checkmark.circle.fill" : "plus.circle.fill")
+                                    .font(.system(size: 16))
+                                    .foregroundColor(isSaved ? .green : .accentColor)
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(isSaved)
+                            .help(AppLocalization.string(isSaved ? "Saved" : "Save Computer"))
+                            .accessibilityLabel(AppLocalization.format("Add %@", discovered.name))
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(AppLocalization.format("Add %@", discovered.name))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 10)
+                        .frame(width: 248)
+                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .stroke(Color.primary.opacity(0.08), lineWidth: 1)
+                        )
                     }
                 }
                 .padding(.horizontal, 20)
@@ -872,10 +1165,14 @@ public struct DeviceListView: View {
 
     private func sidebarCount(for category: DeviceCategory) -> Int {
         switch category {
-        case .all: return 0
+        case .all: return viewModel.devices.count
         case .nearby: return viewModel.filteredNearbyMacs.count
         default: return viewModel.devices.filter(category.matches).count
         }
+    }
+
+    private func isDeviceLive(_ device: RemoteDevice) -> Bool {
+        sessionRegistry.sessions.contains { $0.viewModel.device.id == device.id }
     }
 
     private var showsNearbyDevices: Bool {
@@ -890,14 +1187,22 @@ public struct DeviceListView: View {
         #endif
     }
 
-    private func openSession(for device: RemoteDevice) {
+    private func openSession(for device: RemoteDevice, observeOnly: Bool? = nil) {
         let password = DeviceStore.shared.getPassword(for: device)
         let session = SessionViewModel(device: device, password: password)
+        if let observeOnly {
+            session.isObserveOnly = observeOnly
+        }
         presentSession(session)
     }
 
     private var quickConnectSheet: some View {
-        AddDeviceSheet(viewModel: viewModel) { request, saveComputer in
+        AddDeviceSheet(
+            viewModel: viewModel,
+            initialHost: quickConnectDraftHost,
+            initialPort: quickConnectDraftPort,
+            initialProtocol: quickConnectDraftProtocol
+        ) { request, saveComputer in
             pendingQuickSession = try viewModel.prepareQuickSession(request, saveComputer: saveComputer)
         }
     }
@@ -1041,9 +1346,12 @@ public struct DeviceListView: View {
 }
 
 private struct DeviceListRowView: View {
+    @ObservedObject private var languageSettings = AppLanguageSettings.shared
     let device: RemoteDevice
     var latencyMs: Int? = nil
+    var isActiveSession: Bool = false
     let onConnect: () -> Void
+    var onObserve: (() -> Void)? = nil
     let onWake: (() -> Void)?
     let onEdit: () -> Void
 
@@ -1053,10 +1361,18 @@ private struct DeviceListRowView: View {
                 ZStack {
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
                         .fill(Color(red: 0.14, green: 0.18, blue: 0.23))
-                        .frame(width: 44, height: 44)
-                    Image(systemName: device.deviceType.systemIcon)
-                        .font(.system(size: 18, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.9))
+                        .frame(width: 56, height: 40)
+                    if let thumb = ThumbnailStore.shared.cachedThumbnail(for: device.id) {
+                        Image(decorative: thumb, scale: 1.0)
+                            .resizable()
+                            .aspectRatio(contentMode: .fill)
+                            .frame(width: 56, height: 40)
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    } else {
+                        Image(systemName: device.deviceType.systemIcon)
+                            .font(.system(size: 18, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.9))
+                    }
                 }
 
                 VStack(alignment: .leading, spacing: 4) {
@@ -1069,6 +1385,17 @@ private struct DeviceListRowView: View {
                             Image(systemName: "star.fill")
                                 .font(.system(size: 10))
                                 .foregroundStyle(.yellow)
+                        }
+                        if isActiveSession {
+                            HStack(spacing: 4) {
+                                Circle().fill(Color.green).frame(width: 6, height: 6)
+                                Text(AppLocalization.string("Live"))
+                                    .font(.system(size: 9.5, weight: .bold))
+                            }
+                            .foregroundStyle(.green)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color.green.opacity(0.14), in: Capsule())
                         }
                         Text(device.remoteProtocol.rawValue)
                             .font(.system(size: 9, weight: .bold, design: .rounded))
@@ -1091,7 +1418,12 @@ private struct DeviceListRowView: View {
                             .font(.system(size: 11, design: .monospaced))
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
-                        if let notes = device.notes, !notes.isEmpty {
+                        if let lastConnected = device.lastConnected {
+                            Text("· \(DeviceCardView.relativeDateString(lastConnected, locale: languageSettings.locale))")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary.opacity(0.8))
+                                .lineLimit(1)
+                        } else if let notes = device.notes, !notes.isEmpty {
                             Text("· \(notes)")
                                 .font(.system(size: 11))
                                 .foregroundStyle(.secondary.opacity(0.85))
@@ -1113,6 +1445,21 @@ private struct DeviceListRowView: View {
                 }
 
                 Spacer(minLength: 8)
+
+                if let onObserve {
+                    Button(action: onObserve) {
+                        Image(systemName: "eye")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 28, height: 28)
+                            .background(Color.secondary.opacity(0.1), in: Circle())
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(AppLocalization.string("Connect in Observe Mode"))
+                    .accessibilityLabel(AppLocalization.string("Connect in Observe Mode"))
+                }
 
                 if let onWake {
                     Button(action: onWake) {
@@ -1141,19 +1488,13 @@ private struct DeviceListRowView: View {
                 .buttonStyle(.plain)
                 .help(AppLocalization.string("Edit Computer..."))
                 .accessibilityLabel(AppLocalization.string("Edit Computer..."))
-
-                Image(systemName: "arrow.up.right")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(device.isOnline ? Color.accentColor : Color.secondary)
-                    .frame(width: 30, height: 30)
-                    .background(Color.accentColor.opacity(0.09), in: Circle())
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
             .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             .overlay {
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
+                    .strokeBorder(isActiveSession ? Color.green.opacity(0.35) : Color.primary.opacity(0.08), lineWidth: 1)
             }
         }
         .buttonStyle(ControlPressStyle(pressedScale: 0.992))
@@ -1208,8 +1549,13 @@ private struct ComputerSyncSettingsSection: View {
 public struct TailscaleSettingsSheet: View {
     @ObservedObject private var languageSettings = AppLanguageSettings.shared
     @ObservedObject private var appLockService = AppLockService.shared
+    @ObservedObject private var sessionPrefs = AppSessionPreferences.shared
     @ObservedObject public var viewModel: DeviceListViewModel
     @Environment(\.dismiss) private var dismiss
+
+    public init(viewModel: DeviceListViewModel) {
+        self.viewModel = viewModel
+    }
 
     public var body: some View {
         NavigationStack {
@@ -1221,6 +1567,32 @@ public struct TailscaleSettingsSheet: View {
                         }
                     }
                     .accessibilityIdentifier("app-language")
+                }
+
+                Section(
+                    header: Text(AppLocalization.string("Session Defaults")),
+                    footer: Text(AppLocalization.string("Configure default control mode, display scaling, and window behavior for new remote sessions.")).formFooterStyle()
+                ) {
+                    Toggle(AppLocalization.string("Start in Observe Only Mode"), isOn: $sessionPrefs.defaultObserveOnly)
+                        .accessibilityIdentifier("prefs-default-observe")
+                    Picker(AppLocalization.string("Default Scaling"), selection: $sessionPrefs.defaultScalingMode) {
+                        ForEach(RemoteDevice.DisplayScalingMode.allCases, id: \.self) { mode in
+                            Text(AppLocalization.string(mode.rawValue)).tag(mode)
+                        }
+                    }
+                    .accessibilityIdentifier("prefs-default-scaling")
+                    Toggle(AppLocalization.string("Show Performance HUD"), isOn: $sessionPrefs.showPerformanceHUD)
+                        .accessibilityIdentifier("prefs-show-hud")
+                    #if os(macOS)
+                    Toggle(AppLocalization.string("Auto-Hide Session Top Bar"), isOn: $sessionPrefs.autoHideSessionTopBar)
+                        .accessibilityIdentifier("prefs-autohide-topbar")
+                    Toggle(AppLocalization.string("Confirm Before Closing Active Session"), isOn: $sessionPrefs.confirmBeforeClosingActiveSession)
+                        .accessibilityIdentifier("prefs-confirm-close")
+                    Toggle(AppLocalization.string("Prefer Tabbed Session Windows"), isOn: $sessionPrefs.preferTabbedSessionWindows)
+                        .accessibilityIdentifier("prefs-tabbed-windows")
+                    #endif
+                    Toggle(AppLocalization.string("Check Reachability on Launch"), isOn: $sessionPrefs.autoProbeReachabilityOnLaunch)
+                        .accessibilityIdentifier("prefs-auto-probe")
                 }
 
                 ComputerSyncSettingsSection(service: viewModel.syncService)

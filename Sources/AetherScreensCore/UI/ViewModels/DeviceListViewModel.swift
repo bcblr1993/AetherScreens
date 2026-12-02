@@ -277,7 +277,7 @@ public final class DeviceListViewModel: ObservableObject {
                 if expandedPath.hasPrefix("/") {
                     resolvedURL = URL(fileURLWithPath: expandedPath)
                 } else {
-                    resolvedURL = FileManager.default.homeDirectoryForCurrentUser
+                    resolvedURL = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
                         .appendingPathComponent(".ssh", isDirectory: true)
                         .appendingPathComponent(expandedPath)
                 }
@@ -370,15 +370,111 @@ public final class DeviceListViewModel: ObservableObject {
         Task { [weak self] in await self?.syncService.notifyLibraryChanged() }
     }
 
-    /// Connect directly to a discovered Bonjour Mac
-    public func addDiscoveredMac(_ mac: DiscoveredMac, password: String? = nil) {
+    public static func normalizedHostKey(_ host: String) -> String {
+        var trimmed = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        while trimmed.hasSuffix(".") {
+            trimmed.removeLast()
+        }
+        return trimmed
+    }
+
+    private func matchingSavedDevice(for mac: DiscoveredMac) -> RemoteDevice? {
+        let targetHost = Self.normalizedHostKey(mac.host)
+        return devices.first {
+            $0.remoteProtocol == .rfb
+                && $0.port == mac.port
+                && Self.normalizedHostKey($0.host) == targetHost
+        }
+    }
+
+    public func isDiscoveredMacSaved(_ mac: DiscoveredMac) -> Bool {
+        matchingSavedDevice(for: mac) != nil
+    }
+
+    @discardableResult
+    public func saveDiscoveredMac(_ mac: DiscoveredMac, password: String? = nil) -> RemoteDevice {
+        if let existing = matchingSavedDevice(for: mac) {
+            if let password {
+                if !store.updateDevice(existing, password: password) {
+                    errorMessage = "Computer saved, but its password could not be saved to Keychain. Re-enter it after restarting the app."
+                }
+                reload()
+            }
+            return existing
+        }
         let dev = mac.toRemoteDevice()
         if !store.addDevice(dev, password: password) {
             errorMessage = "Computer saved, but its password could not be saved to Keychain. Re-enter it after restarting the app."
         }
         reload()
         Task { [weak self] in await self?.syncService.notifyLibraryChanged() }
+        statusNotice = AppLocalization.format("Added '%@'", dev.name)
+        return dev
+    }
+
+    /// Connect directly to a discovered Bonjour Mac, reusing an existing saved entry if present.
+    public func addDiscoveredMac(_ mac: DiscoveredMac, password: String? = nil) {
+        let dev = saveDiscoveredMac(mac, password: password)
         connect(to: dev)
+    }
+
+    private func deduplicationKey(for device: RemoteDevice) -> String {
+        let host = Self.normalizedHostKey(device.host)
+        let user = device.username?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        return "\(host)|\(device.port)|\(device.remoteProtocol.rawValue)|\(user)"
+    }
+
+    public var duplicateDeviceCount: Int {
+        var seen = Set<String>()
+        var duplicates = 0
+        for device in devices {
+            if !seen.insert(deduplicationKey(for: device)).inserted {
+                duplicates += 1
+            }
+        }
+        return duplicates
+    }
+
+    /// Removes redundant saved computers sharing the same host, port, protocol, and username,
+    /// keeping the entry with the most metadata/credentials/recency.
+    @discardableResult
+    public func removeDuplicateDevices() -> Int {
+        var grouped: [String: [RemoteDevice]] = [:]
+        for device in devices {
+            grouped[deduplicationKey(for: device), default: []].append(device)
+        }
+        var removed = 0
+        for (_, group) in grouped where group.count > 1 {
+            let ranked = group.sorted { lhs, rhs in
+                let lhsScore = retentionScore(for: lhs)
+                let rhsScore = retentionScore(for: rhs)
+                if lhsScore != rhsScore { return lhsScore > rhsScore }
+                return (lhs.lastConnected ?? .distantPast) > (rhs.lastConnected ?? .distantPast)
+            }
+            for duplicate in ranked.dropFirst() {
+                if store.deleteDevice(duplicate) {
+                    removed += 1
+                }
+            }
+        }
+        if removed > 0 {
+            reload()
+            Task { [weak self] in await self?.syncService.notifyLibraryChanged() }
+            statusNotice = AppLocalization.format("Removed %d duplicate computer(s)", removed)
+        }
+        return removed
+    }
+
+    private func retentionScore(for device: RemoteDevice) -> Int {
+        var score = 0
+        if device.isFavorite { score += 100 }
+        if store.getPassword(for: device) != nil { score += 50 }
+        if ThumbnailStore.shared.cachedThumbnail(for: device.id) != nil { score += 20 }
+        if !device.tags.isEmpty { score += 10 }
+        if let notes = device.notes, !notes.isEmpty { score += 10 }
+        if device.ssh != nil { score += 10 }
+        if device.lastConnected != nil { score += 5 }
+        return score
     }
 
     /// Delete a device
