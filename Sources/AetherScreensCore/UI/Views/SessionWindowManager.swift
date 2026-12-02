@@ -56,6 +56,12 @@ public final class SessionWindowManager: NSObject, NSWindowDelegate {
         registry.activate(id)
     }
 
+    /// Returns whether `window` is a session or auxiliary display window managed by `SessionWindowManager`.
+    public func isManagedWindow(_ window: NSWindow) -> Bool {
+        controllers.values.contains { $0.window === window }
+            || auxiliaryControllers.values.contains { $0.window === window }
+    }
+
     public func close(_ id: UUID) {
         if let window = controllers[id]?.window {
             window.close()

@@ -26,10 +26,13 @@ public enum SSHConfigParser {
         }
 
         /// Convert into a validated `SSHConnectionSettings` jump-host configuration.
-        public func toSSHConnectionSettings(defaultUsername: String = "root") -> SSHConnectionSettings? {
+        public func toSSHConnectionSettings(
+            defaultUsername: String = "root",
+            authentication: SSHConnectionSettings.Authentication = .password
+        ) -> SSHConnectionSettings? {
             guard let server = SSHServerAddress(host: hostName, port: port) else { return nil }
             let resolvedUser = (user?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? defaultUsername
-            return SSHConnectionSettings(server: server, username: resolvedUser, authentication: .password)
+            return SSHConnectionSettings(server: server, username: resolvedUser, authentication: authentication)
         }
     }
 

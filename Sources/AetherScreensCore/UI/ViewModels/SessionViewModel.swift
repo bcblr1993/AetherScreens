@@ -336,7 +336,10 @@ public final class SessionViewModel: ObservableObject, Identifiable {
                 password: password,
                 width: rdpWidth,
                 height: rdpHeight,
-                audioEnabled: audioPref
+                audioEnabled: audioPref,
+                sharedDirectoryPath: device.sharedDirectoryPath,
+                sharedDirectoryReadOnly: device.sharedDirectoryReadOnly ?? false,
+                requiresLoopbackForwarding: device.ssh != nil
             )
             self.rdpAudioPlayer = RDPAudioPlayer()
         } else {
@@ -383,7 +386,11 @@ public final class SessionViewModel: ObservableObject, Identifiable {
                       self.foregroundGeneration.matches(foreground),
                       self.lockShortcutGeneration.matches(shortcut) else { return }
                 // Send only the latest intentional Lock Screen shortcut.
-                self.executeShortcut(.lockScreen)
+                if self.isRDP || self.device.deviceType == .windows {
+                    self.executeWindowsShortcut(.lockWorkstation)
+                } else {
+                    self.executeShortcut(.lockScreen)
+                }
             }
         }
 
@@ -684,6 +691,18 @@ public final class SessionViewModel: ObservableObject, Identifiable {
                         }
                     }
                 }
+            }
+        }
+
+        let sessionMetrics = metrics
+        rdp.onBytesReceived = { count in sessionMetrics.recordBytesReceived(count) }
+        rdp.onTransportRTT = { [weak self] milliseconds in
+            guard let self else { return }
+            let generation = self.callbackGeneration.capture()
+            Task { @MainActor [weak self] in
+                guard let self, self.callbackGeneration.matches(generation),
+                      self.sessionState == .connected else { return }
+                self.metrics.recordLatency(ms: milliseconds)
             }
         }
 
@@ -1000,8 +1019,13 @@ public final class SessionViewModel: ObservableObject, Identifiable {
         stopFileTransfers()
         if device.ssh != nil {
             cancelSSHSetup()
-            client.disconnect()
-            _ = client.configureLoopbackForwarding(port: nil)
+            if isRDP {
+                rdpClient?.disconnect()
+                _ = rdpClient?.configureLoopbackForwarding(port: nil)
+            } else {
+                client.disconnect()
+                _ = client.configureLoopbackForwarding(port: nil)
+            }
         }
         isDisconnectRequested = false
         thumbnailCadence = ThumbnailSnapshotCadence()
@@ -1033,7 +1057,11 @@ public final class SessionViewModel: ObservableObject, Identifiable {
                 rdpAudioPlayer = RDPAudioPlayer()
             }
             rdpClient?.setInputEnabled(allowsRemoteInput)
-            rdpClient?.connect()
+            if let settings = device.ssh {
+                startSSH(settings)
+            } else {
+                rdpClient?.connect()
+            }
         } else if let settings = device.ssh {
             startSSH(settings)
         } else {
@@ -1107,11 +1135,28 @@ public final class SessionViewModel: ObservableObject, Identifiable {
         let action = !isTemporary && isForegroundSession && !isObserveOnly
             ? DisconnectActionStore.shared.load(for: device.id, type: device.deviceType) : .none
         if isRDP {
+            let drainingTunnel = sshTunnel
+            sshTunnel = nil
             if action != .none {
                 triggerSystemAction(action)
             }
             endSession()
-            rdpClient?.disconnect()
+            stopFileTransfers()
+            let rdp = rdpClient
+            if action != .none {
+                Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: 150_000_000)
+                    rdp?.disconnect()
+                    if let drainingTunnel {
+                        await drainingTunnel.finishForwardedConnections()
+                    }
+                }
+            } else {
+                rdp?.disconnect()
+                if let drainingTunnel {
+                    Task { await drainingTunnel.finishForwardedConnections() }
+                }
+            }
             return
         }
         // Detach before local teardown so disappearance cannot prematurely
@@ -1262,11 +1307,19 @@ public final class SessionViewModel: ObservableObject, Identifiable {
                 }
                 try Task.checkCancellation()
                 guard self.sshGeneration == generation else { await tunnel.stop(); return }
-                guard self.client.configureLoopbackForwarding(port: localPort) else {
-                    throw SSHForwardingTunnel.Failure.invalidForward
+                if self.isRDP {
+                    guard let rdp = self.rdpClient, rdp.configureLoopbackForwarding(port: localPort) else {
+                        throw SSHForwardingTunnel.Failure.invalidForward
+                    }
+                    self.sshSetupTask = nil
+                    rdp.connect()
+                } else {
+                    guard self.client.configureLoopbackForwarding(port: localPort) else {
+                        throw SSHForwardingTunnel.Failure.invalidForward
+                    }
+                    self.sshSetupTask = nil
+                    self.client.connect()
                 }
-                self.sshSetupTask = nil
-                self.client.connect()
             } catch {
                 await tunnel.stop()
                 guard self.sshGeneration == generation else { return }
@@ -1331,7 +1384,11 @@ public final class SessionViewModel: ObservableObject, Identifiable {
         cancelAutomaticReconnect()
         cancelSSHSetup()
         stopFileTransfers()
-        client.disconnect()
+        if isRDP {
+            rdpClient?.disconnect()
+        } else {
+            client.disconnect()
+        }
         sessionState = .disconnected
     }
 
@@ -1748,7 +1805,11 @@ public final class SessionViewModel: ObservableObject, Identifiable {
         case .none:
             break
         case .lockScreen:
-            executeShortcut(.lockScreen)
+            if isRDP || device.deviceType == .windows {
+                executeWindowsShortcut(.lockWorkstation)
+            } else {
+                executeShortcut(.lockScreen)
+            }
         case .logOut:
             let keys: [UInt32] = [MacKeyMap.optionLeft, MacKeyMap.shiftLeft, MacKeyMap.commandLeft, 113]
             for key in keys { sendRawKeyEvent(down: true, keySym: key) }

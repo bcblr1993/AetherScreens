@@ -804,8 +804,8 @@ public struct RemoteDesktopView: View {
         case .disconnected: return "Disconnected"
         case .connecting: return "Connecting to remote computer..."
         case .negotiatingVersion: return "Negotiating RFB 3.8 protocol..."
-        case .authenticating: return "Authenticating with Mac..."
-        case .initializing: return "Initializing screen sharing session..."
+        case .authenticating: return viewModel.isRDP ? "Authenticating with Windows..." : "Authenticating with Mac..."
+        case .initializing: return viewModel.isRDP ? "Initializing RDP session..." : "Initializing screen sharing session..."
         case .connected: return "Connected"
         case .failed: return "Connection failed"
         }
@@ -1078,15 +1078,17 @@ public struct RemoteDesktopView: View {
                         }
                     }
                 }
-                Button {
-                    viewModel.triggerHaptic()
-                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
-                        lockNotice.toggleCurtain()
+                if !viewModel.isRDP {
+                    Button {
+                        viewModel.triggerHaptic()
+                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
+                            lockNotice.toggleCurtain()
+                        }
+                    } label: {
+                        Label(AppLocalization.string(lockNotice.isCurtainActive ? "Dismiss Lock Notice" : "Lock Remote Mac"), systemImage: "lock")
                     }
-                } label: {
-                    Label(AppLocalization.string(lockNotice.isCurtainActive ? "Dismiss Lock Notice" : "Lock Remote Mac"), systemImage: "lock")
+                    .disabled(viewModel.isObserveOnly && !lockNotice.isCurtainActive)
                 }
-                .disabled(viewModel.isObserveOnly && !lockNotice.isCurtainActive)
                 Button { viewModel.reconnectSession() } label: {
                     Label(AppLocalization.string("Reconnect"), systemImage: "arrow.clockwise")
                 }

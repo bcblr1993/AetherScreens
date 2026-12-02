@@ -78,11 +78,60 @@ final class ConnectionLinkTests: XCTestCase {
         for value in ["aetherscreens://connect?host=qa.invalid&host=other.invalid", "vnc://qa.invalid:0", "vnc://qa.invalid:70000", "vnc://qa.invalid?observe=yes", "vnc://qa.invalid/path", "vnc://qa.invalid#secret", "vnc://qa.invalid?observe=true%0A", "aetherscreens://saved/not-a-uuid", "aetherscreens://connect?host=qa.invalid&username=" + String(repeating: "a", count: 2049)] {
             XCTAssertThrowsError(try link(value)) { XCTAssertEqual($0 as? ConnectionLink.Failure, .invalid) }
         }
-        for option in ["guest=true", "ssh-key=key", "Observe=true"] {
+        for option in ["guest=true", "ssh-key=key", "Observe=true", "protocol=ssh"] {
             XCTAssertThrowsError(try link("vnc://qa.invalid?" + option)) { XCTAssertEqual($0 as? ConnectionLink.Failure, .unsupportedOption) }
+        }
+        XCTAssertThrowsError(try link("aetherscreens://connect?host=qa.invalid&protocol=ssh")) {
+            XCTAssertEqual($0 as? ConnectionLink.Failure, .unsupportedOption)
         }
         XCTAssertThrowsError(try link("aetherscreens://saved/\(UUID())").resolve(devices: []) { _ in nil }) {
             XCTAssertEqual($0 as? ConnectionLink.Failure, .missingSavedComputer)
         }
+    }
+
+    func testSavedRDPLinkUsernameOverridePreservesWindowsCredentials() throws {
+        let device = RemoteDevice(
+            name: "Win Box",
+            host: "192.0.2.50",
+            port: 3389,
+            deviceType: .windows,
+            remoteProtocol: .rdp,
+            authMethod: .windowsCredentials,
+            username: "olduser"
+        )
+        let resolved = try link("aetherscreens://saved/\(device.id)?username=newuser").resolve(devices: [device]) { _ in "saved" }
+        XCTAssertEqual(resolved.device.remoteProtocol, .rdp)
+        XCTAssertEqual(resolved.device.authMethod, .windowsCredentials)
+        XCTAssertEqual(resolved.device.username, "newuser")
+        XCTAssertNil(resolved.password)
+        XCTAssertTrue(resolved.isTemporary)
+    }
+
+    func testConnectURLRoundTripWithRDPAndSSH() throws {
+        let ssh = try XCTUnwrap(SSHConnectionSettings(
+            server: try XCTUnwrap(SSHServerAddress(host: "bastion.example.com", port: 2222)),
+            username: "jumpuser",
+            authentication: .password
+        ))
+        let device = RemoteDevice(
+            name: "Win Via Bastion",
+            host: "10.0.0.10",
+            port: 3389,
+            deviceType: .windows,
+            remoteProtocol: .rdp,
+            authMethod: .windowsCredentials,
+            username: "winuser",
+            ssh: ssh
+        )
+        let url = ConnectionLink.connectURL(for: device, observeOnly: true)
+        let resolved = try ConnectionLink(url: url).resolve(devices: []) { _ in nil }
+        XCTAssertEqual(resolved.device.remoteProtocol, .rdp)
+        XCTAssertEqual(resolved.device.host, "10.0.0.10")
+        XCTAssertEqual(resolved.device.port, 3389)
+        XCTAssertEqual(resolved.device.username, "winuser")
+        XCTAssertEqual(resolved.device.ssh?.server.host, "bastion.example.com")
+        XCTAssertEqual(resolved.device.ssh?.server.port, 2222)
+        XCTAssertEqual(resolved.device.ssh?.username, "jumpuser")
+        XCTAssertEqual(resolved.observeOnly, true)
     }
 }

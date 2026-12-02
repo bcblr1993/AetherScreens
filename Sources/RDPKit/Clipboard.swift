@@ -248,6 +248,8 @@ struct RDPClipboardTemporaryDirectoryPDU: Equatable, Sendable {
 struct RDPClipboardCapabilitiesPDU: Equatable, Sendable {
     static let defaultGeneralFlags: UInt32 = RDPClipboardCapabilityFlags.useLongFormatNames
         | RDPClipboardCapabilityFlags.streamFileClipEnabled
+        | RDPClipboardCapabilityFlags.fileClipNoFilePaths
+        | RDPClipboardCapabilityFlags.hugeFileSupportEnabled
 
     var version: UInt32
     var generalFlags: UInt32
@@ -1095,6 +1097,7 @@ public final class RDPClipboardSession: @unchecked Sendable {
     private let userChannelID: UInt16
     private let channel: Channel
     private let sentMessageHandler: RDPClipboardSentMessageHandler?
+    private let onDiagnostic: (@Sendable (String) -> Void)?
     private let lock = NSLock()
     private var localContent = RDPClipboardLocalContent.empty
     private var pendingFormatDataResponse: RDPClipboardRequestedFormatDataResponse?
@@ -1130,6 +1133,7 @@ public final class RDPClipboardSession: @unchecked Sendable {
             return (true, nil)
         }
         let clipboardPDU = try RDPClipboardPDU.parse(from: completePDU.payload)
+        onDiagnostic?("CLIPRDR recv \(clipboardPDU.typeName) flags=0x\(String(format: "%04x", clipboardPDU.header.messageFlags)) len=\(clipboardPDU.payload.count)")
         return (true, clipboardPDU)
     }
 
@@ -1137,12 +1141,14 @@ public final class RDPClipboardSession: @unchecked Sendable {
         userChannelID: UInt16,
         staticChannelID: UInt16,
         channel: Channel,
-        sentMessageHandler: RDPClipboardSentMessageHandler? = nil
+        sentMessageHandler: RDPClipboardSentMessageHandler? = nil,
+        onDiagnostic: (@Sendable (String) -> Void)? = nil
     ) {
         self.userChannelID = userChannelID
         self.staticChannelID = staticChannelID
         self.channel = channel
         self.sentMessageHandler = sentMessageHandler
+        self.onDiagnostic = onDiagnostic
     }
 
     public func publishLocalUnicodeText(_ text: String?) {
@@ -1196,8 +1202,13 @@ public final class RDPClipboardSession: @unchecked Sendable {
     }
 
     func sendClientCapabilities() {
-        send(RDPClipboardCapabilitiesPDU(generalFlags: clientGeneralFlags).encoded())
-        send(RDPClipboardTemporaryDirectoryPDU().encoded())
+        let flags = clientGeneralFlags
+        onDiagnostic?("CLIPRDR sendClientCapabilities flags=0x\(String(format: "%08x", flags)) serverFlags=0x\(String(format: "%08x", serverGeneralFlags))")
+        send(RDPClipboardCapabilitiesPDU(generalFlags: flags).encoded())
+        if flags & RDPClipboardCapabilityFlags.fileClipNoFilePaths == 0 {
+            send(RDPClipboardTemporaryDirectoryPDU().encoded())
+        }
+        send(RDPClipboardFormatListPDU(formatIDs: []).encoded(useLongFormatNames: usesLongFormatNames))
     }
 
     var clientGeneralFlags: UInt32 {
@@ -1242,6 +1253,7 @@ public final class RDPClipboardSession: @unchecked Sendable {
         requestedByteCount: UInt32,
         clipDataID: UInt32? = nil
     ) throws {
+        onDiagnostic?("CLIPRDR requestRemoteFileRange streamID=\(streamID) fileIndex=\(fileIndex) pos=\(position) count=\(requestedByteCount)")
         try send(RDPClipboardFileContentsRequestPDU.range(
             streamID: streamID,
             fileIndex: fileIndex,

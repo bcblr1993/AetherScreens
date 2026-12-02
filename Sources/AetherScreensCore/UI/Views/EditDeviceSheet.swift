@@ -114,6 +114,10 @@ public struct EditDeviceSheet: View {
 
                     if remoteProtocol == .rdp {
                         Picker(AppLocalization.string("Resolution"), selection: $desktopResolution) {
+                            let presets = ["1920x1080", "2560x1440", "1680x1050", "1280x720", "3840x2160"]
+                            if !presets.contains(desktopResolution) {
+                                Text(desktopResolution.replacingOccurrences(of: "x", with: " × ")).tag(desktopResolution)
+                            }
                             Text(AppLocalization.string("1920 × 1080 (1080p Full HD)")).tag("1920x1080")
                             Text(AppLocalization.string("2560 × 1440 (2K QHD)")).tag("2560x1440")
                             Text(AppLocalization.string("1680 × 1050 (16:10)")).tag("1680x1050")
@@ -220,8 +224,9 @@ public struct EditDeviceSheet: View {
                             updatedDev.sharedDirectoryReadOnly = nil
                         }
                         updatedDev.deviceType = deviceType
-                        updatedDev.macAddress = macAddress.isEmpty ? nil : macAddress
-                        updatedDev.wakeBeforeConnect = macAddress.isEmpty ? nil : wakeBeforeConnect
+                        let trimmedMac = macAddress.trimmingCharacters(in: .whitespacesAndNewlines)
+                        updatedDev.macAddress = trimmedMac.isEmpty ? nil : trimmedMac
+                        updatedDev.wakeBeforeConnect = trimmedMac.isEmpty ? nil : wakeBeforeConnect
                         updatedDev.ssh = sshDraft.settings
                         updatedDev.isFavorite = isFavorite
                         updatedDev.tags = tagsString

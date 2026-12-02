@@ -516,8 +516,8 @@ final class RDPDecodedVideoSurfaceCompositor {
               frame.destinationRect.top == 0,
               frame.destinationRect.width == surfaceRect.width,
               frame.destinationRect.height == surfaceRect.height,
-              CVPixelBufferGetWidth(decodedImageBuffer) >= Int(surfaceRect.width),
-              CVPixelBufferGetHeight(decodedImageBuffer) >= Int(surfaceRect.height)
+              CVPixelBufferGetWidth(decodedImageBuffer) == Int(surfaceRect.width),
+              CVPixelBufferGetHeight(decodedImageBuffer) == Int(surfaceRect.height)
         else {
             return nil
         }

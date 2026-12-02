@@ -6,6 +6,7 @@ public final class DeviceStore: @unchecked Sendable {
     static let syncJournalStorageKey = "com.aethernative.aetherscreens.computer-sync-journal"
     static let pendingSyncJournalStorageKey = "com.aethernative.aetherscreens.pending-computer-sync-journal"
     public static let shared = DeviceStore(legacySources: [.standard])
+    public static let didChangeNotification = Notification.Name("com.aethernative.aetherscreens.devices.didChange")
 
     public static let storageKey = "com.aethernative.aetherscreens.devices.list"
     /// Key used by builds released under the TailScreens name.
@@ -588,6 +589,10 @@ public final class DeviceStore: @unchecked Sendable {
         do {
             let data = try JSONEncoder().encode(devices)
             userDefaults.set(data, forKey: storageKey)
+            let store = self
+            DispatchQueue.main.async {
+                NotificationCenter.default.post(name: Self.didChangeNotification, object: store)
+            }
         } catch {
             print("[DeviceStore] Failed to persist devices: \(error)")
         }

@@ -329,7 +329,8 @@ private func pointerStride(width: UInt16, bitsPerPixel: UInt16) -> Int? {
     guard bitsPerPixel > 0 else {
         return nil
     }
-    let rowBits = Int(width) * Int(bitsPerPixel)
+    let storageBitsPerPixel = bitsPerPixel == 15 ? 16 : bitsPerPixel
+    let rowBits = Int(width) * Int(storageBitsPerPixel)
     let rowBytes = (rowBits + 7) / 8
     return (rowBytes + 1) & ~1
 }

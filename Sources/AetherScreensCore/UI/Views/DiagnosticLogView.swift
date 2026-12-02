@@ -152,6 +152,9 @@ public struct DiagnosticLogView: View {
                 .padding(.vertical, 10)
                 .background(Color.primary.opacity(0.04))
             }
+            #if os(macOS)
+            .background(Color(nsColor: .windowBackgroundColor))
+            #endif
             .navigationTitle(AppLocalization.string("Diagnostic Logs"))
             #if canImport(UIKit)
             .navigationBarTitleDisplayMode(.inline)

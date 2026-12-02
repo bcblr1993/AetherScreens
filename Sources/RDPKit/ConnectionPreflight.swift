@@ -18,6 +18,8 @@ public typealias RDPClipboardFileGroupDescriptorHandler = @Sendable (RDPClipboar
 public typealias RDPClipboardFileContentsHandler = @Sendable (RDPClipboardFileContentsResponse) -> Void
 public typealias RDPAudioSampleHandler = @Sendable (RDPAudioSample) -> Void
 public typealias RDPWireReceiveHandler = @Sendable (RDPWireReceiveSample) -> Void
+public typealias RDPTransportRTTHandler = @Sendable (Double) -> Void
+public typealias RDPDiagnosticHandler = @Sendable (String) -> Void
 
 public struct RDPWireReceiveSample: Encodable, Equatable, Sendable {
     public var byteCount: Int
@@ -118,6 +120,8 @@ private final class RDPConnectionCancellationRegistration {
 public struct RDPConnectionConfiguration: Sendable, Equatable {
     public var host: String
     public var port: UInt16
+    public var transportHost: String?
+    public var transportPort: UInt16?
     public var credentials: RDPCredentials?
     public var timeoutSeconds: Int
     public var hideCertificateWarnings: Bool
@@ -129,6 +133,8 @@ public struct RDPConnectionConfiguration: Sendable, Equatable {
     public var earlyUserAuthorizationEnabled: Bool
     public var graphicsCapabilityProfile: RDPGraphicsCapabilityProfile
     public var storedClientLicense: RDPStoredClientLicense?
+    public var sharedDirectoryURL: URL?
+    public var sharedDirectoryReadOnly: Bool
     var redirectionRoutingToken: Data?
     var redirectionSessionID: UInt32?
     var redirectionDepth: Int
@@ -146,10 +152,17 @@ public struct RDPConnectionConfiguration: Sendable, Equatable {
         audioPlaybackEnabled: Bool = false,
         earlyUserAuthorizationEnabled: Bool = false,
         graphicsCapabilityProfile: RDPGraphicsCapabilityProfile = .automatic,
-        storedClientLicense: RDPStoredClientLicense? = nil
+        storedClientLicense: RDPStoredClientLicense? = nil,
+        sharedDirectoryURL: URL? = nil,
+        sharedDirectoryReadOnly: Bool = false,
+        transportHost: String? = nil,
+        transportPort: UInt16? = nil
     ) {
         self.host = host.trimmingCharacters(in: .whitespacesAndNewlines)
         self.port = port
+        let trimmedTransportHost = transportHost?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.transportHost = (trimmedTransportHost?.isEmpty == false) ? trimmedTransportHost : nil
+        self.transportPort = (transportPort == 0) ? nil : transportPort
         self.credentials = credentials
         self.timeoutSeconds = max(1, timeoutSeconds)
         self.hideCertificateWarnings = hideCertificateWarnings
@@ -161,6 +174,8 @@ public struct RDPConnectionConfiguration: Sendable, Equatable {
         self.earlyUserAuthorizationEnabled = earlyUserAuthorizationEnabled
         self.graphicsCapabilityProfile = graphicsCapabilityProfile
         self.storedClientLicense = storedClientLicense
+        self.sharedDirectoryURL = sharedDirectoryURL?.standardizedFileURL
+        self.sharedDirectoryReadOnly = sharedDirectoryReadOnly
         self.redirectionRoutingToken = nil
         self.redirectionSessionID = nil
         self.redirectionDepth = 0
@@ -177,7 +192,11 @@ public struct RDPConnectionConfiguration: Sendable, Equatable {
         audioPlaybackEnabled: Bool = false,
         earlyUserAuthorizationEnabled: Bool = false,
         graphicsCapabilityProfile: RDPGraphicsCapabilityProfile = .automatic,
-        storedClientLicense: RDPStoredClientLicense? = nil
+        storedClientLicense: RDPStoredClientLicense? = nil,
+        sharedDirectoryURL: URL? = nil,
+        sharedDirectoryReadOnly: Bool = false,
+        transportHost: String? = nil,
+        transportPort: UInt16? = nil
     ) {
         self.init(
             host: target.host,
@@ -192,8 +211,32 @@ public struct RDPConnectionConfiguration: Sendable, Equatable {
             audioPlaybackEnabled: audioPlaybackEnabled,
             earlyUserAuthorizationEnabled: earlyUserAuthorizationEnabled,
             graphicsCapabilityProfile: graphicsCapabilityProfile,
-            storedClientLicense: storedClientLicense
+            storedClientLicense: storedClientLicense,
+            sharedDirectoryURL: sharedDirectoryURL,
+            sharedDirectoryReadOnly: sharedDirectoryReadOnly,
+            transportHost: transportHost,
+            transportPort: transportPort
         )
+    }
+
+    public var sharedDirectoryPath: String? {
+        get { sharedDirectoryURL?.path }
+        set {
+            let trimmed = newValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            sharedDirectoryURL = trimmed.isEmpty ? nil : URL(fileURLWithPath: trimmed, isDirectory: true).standardizedFileURL
+        }
+    }
+
+    var effectiveTransportHost: String {
+        transportHost ?? host
+    }
+
+    var effectiveTransportPort: UInt16 {
+        transportPort ?? port
+    }
+
+    var usesLoopbackTransport: Bool {
+        transportHost != nil || transportPort != nil
     }
 
     public var identity: RDPConnectionIdentity {
@@ -214,8 +257,10 @@ public struct RDPConnectionConfiguration: Sendable, Equatable {
         if clipboardEnabled {
             channels.append(.cliprdr)
         }
-        if audioPlaybackEnabled {
+        if audioPlaybackEnabled || sharedDirectoryURL != nil {
             channels.append(.rdpdr)
+        }
+        if audioPlaybackEnabled {
             channels.append(.rdpsnd)
         }
         return channels
@@ -1038,6 +1083,8 @@ public struct RDPPreflightClient: Sendable {
         onAudioSample: RDPAudioSampleHandler? = nil,
         onCertificate: RDPServerCertificateHandler? = nil,
         onWireReceive: RDPWireReceiveHandler? = nil,
+        onTransportRTT: RDPTransportRTTHandler? = nil,
+        onDiagnostic: RDPDiagnosticHandler? = nil,
         wireTranscript: RDPWireTranscript? = nil,
         cancellation: RDPConnectionCancellation? = nil,
         shouldCancel: RDPCancellationHandler? = nil
@@ -1056,6 +1103,8 @@ public struct RDPPreflightClient: Sendable {
                 onAudioSample: onAudioSample,
                 onCertificate: onCertificate,
                 onWireReceive: onWireReceive,
+                onTransportRTT: onTransportRTT,
+                onDiagnostic: onDiagnostic,
                 wireTranscript: wireTranscript,
                 cancellation: cancellation,
                 shouldCancel: shouldCancel
@@ -1078,6 +1127,8 @@ public struct RDPPreflightClient: Sendable {
         onAudioSample: RDPAudioSampleHandler? = nil,
         onCertificate: RDPServerCertificateHandler? = nil,
         onWireReceive: RDPWireReceiveHandler? = nil,
+        onTransportRTT: RDPTransportRTTHandler? = nil,
+        onDiagnostic: RDPDiagnosticHandler? = nil,
         wireTranscript: RDPWireTranscript? = nil,
         cancellation: RDPConnectionCancellation? = nil,
         shouldCancel: RDPCancellationHandler? = nil
@@ -1089,11 +1140,12 @@ public struct RDPPreflightClient: Sendable {
         )
         let packet = request.encodedTPKT()
         let connection = try connectAndNegotiate(
-            host: configuration.host,
-            port: configuration.port,
+            host: configuration.effectiveTransportHost,
+            port: configuration.effectiveTransportPort,
             timeoutSeconds: configuration.timeoutSeconds,
             packet: packet,
             onWireReceive: onWireReceive,
+            onTransportRTT: configuration.usesLoopbackTransport ? nil : onTransportRTT,
             wireTranscript: wireTranscript,
             cancellation: cancellation
         )
@@ -1172,6 +1224,8 @@ public struct RDPPreflightClient: Sendable {
                     credSSPRequired: usesCredSSP,
                     earlyUserAuthorizationRequired: selectedSecurityProtocols == .credSSPWithEarlyUserAuth,
                     mcsConfiguration: mcsConfiguration,
+                    sharedDirectoryURL: configuration.sharedDirectoryURL,
+                    sharedDirectoryReadOnly: configuration.sharedDirectoryReadOnly,
                     graphicsFrameCaptureLimit: configuration.graphicsFrameCaptureLimit,
                     graphicsCapabilityProfile: configuration.graphicsCapabilityProfile,
                     onGraphicsFrame: onGraphicsFrame,
@@ -1185,6 +1239,8 @@ public struct RDPPreflightClient: Sendable {
                     onAudioSample: onAudioSample,
                     onCertificate: onCertificate,
                     onWireReceive: onWireReceive,
+                    onTransportRTT: configuration.usesLoopbackTransport ? nil : onTransportRTT,
+                    onDiagnostic: onDiagnostic,
                     wireTranscript: wireTranscript,
                     cancellation: cancellation,
                     shouldCancel: shouldCancel
@@ -1198,6 +1254,10 @@ public struct RDPPreflightClient: Sendable {
                    configuration.redirectionDepth < 2
                 {
                     var redirectedConfiguration = configuration
+                    if let targetHost = serverRedirection.targetHost, targetHost != configuration.host {
+                        redirectedConfiguration.transportHost = nil
+                        redirectedConfiguration.transportPort = nil
+                    }
                     redirectedConfiguration.host = serverRedirection.targetHost ?? configuration.host
                     redirectedConfiguration.redirectionRoutingToken = routingToken
                     redirectedConfiguration.redirectionSessionID = serverRedirection.sessionID
@@ -1224,6 +1284,8 @@ public struct RDPPreflightClient: Sendable {
                         onAudioSample: onAudioSample,
                         onCertificate: onCertificate,
                         onWireReceive: onWireReceive,
+                        onTransportRTT: onTransportRTT,
+                        onDiagnostic: onDiagnostic,
                         wireTranscript: wireTranscript,
                         cancellation: cancellation,
                         shouldCancel: shouldCancel
@@ -2035,6 +2097,7 @@ private func connectAndNegotiate(
     timeoutSeconds: Int,
     packet: Data,
     onWireReceive: RDPWireReceiveHandler?,
+    onTransportRTT: RDPTransportRTTHandler?,
     wireTranscript: RDPWireTranscript?,
     cancellation: RDPConnectionCancellation?
 ) throws -> NegotiatedConnection {
@@ -2043,6 +2106,7 @@ private func connectAndNegotiate(
         _ = Darwin.shutdown(fd, SHUT_RDWR)
     }
     do {
+        let rttStartedAt = DispatchTime.now().uptimeNanoseconds
         try sendAll(fd: fd, packet: packet)
         wireTranscript?.record(direction: .clientToServer, layer: .x224, bytes: packet, capturePayload: true)
         let response = try receiveTPKT(
@@ -2050,6 +2114,10 @@ private func connectAndNegotiate(
             timeoutSeconds: timeoutSeconds,
             timeoutDescription: "X224 Connection Confirm"
         )
+        let rttElapsedNs = DispatchTime.now().uptimeNanoseconds &- rttStartedAt
+        if rttElapsedNs > 0 {
+            onTransportRTT?(Double(rttElapsedNs) / 1_000_000.0)
+        }
         onWireReceive?(RDPWireReceiveSample(byteCount: response.count, receivedAt: Date()))
         wireTranscript?.record(direction: .serverToClient, layer: .x224, bytes: response, capturePayload: true)
         let confirm = try X224ConnectionConfirm.parse(fromTPKT: response)
@@ -2659,6 +2727,8 @@ private func performTLSHandshake(
     credSSPRequired: Bool,
     earlyUserAuthorizationRequired: Bool,
     mcsConfiguration: MCSConnectInitialConfiguration? = nil,
+    sharedDirectoryURL: URL? = nil,
+    sharedDirectoryReadOnly: Bool = false,
     graphicsFrameCaptureLimit: Int?,
     graphicsCapabilityProfile: RDPGraphicsCapabilityProfile,
     onGraphicsFrame: RDPGraphicsFrameHandler?,
@@ -2672,6 +2742,8 @@ private func performTLSHandshake(
     onAudioSample: RDPAudioSampleHandler?,
     onCertificate: RDPServerCertificateHandler?,
     onWireReceive: RDPWireReceiveHandler?,
+    onTransportRTT: RDPTransportRTTHandler?,
+    onDiagnostic: RDPDiagnosticHandler?,
     wireTranscript: RDPWireTranscript?,
     cancellation: RDPConnectionCancellation?,
     shouldCancel: RDPCancellationHandler?
@@ -2784,6 +2856,8 @@ private func performTLSHandshake(
     let mcsConnectionSequence = try mcsConfiguration.map { configuration in
         try performMCSConnectionSequence(
             configuration: configuration,
+            sharedDirectoryURL: sharedDirectoryURL,
+            sharedDirectoryReadOnly: sharedDirectoryReadOnly,
             on: channel,
             timeoutSeconds: timeoutSeconds,
             credentials: credentials,
@@ -2799,6 +2873,7 @@ private func performTLSHandshake(
             onClipboardFileContents: onClipboardFileContents,
             onAudioSample: onAudioSample,
             onWireReceive: onWireReceive,
+            onDiagnostic: onDiagnostic,
             wireTranscript: wireTranscript,
             cancellation: cancellation,
             shouldCancel: shouldCancel
@@ -3029,6 +3104,8 @@ private func credSSPNonce() -> Data {
 
 private func performMCSConnectionSequence(
     configuration: MCSConnectInitialConfiguration,
+    sharedDirectoryURL: URL?,
+    sharedDirectoryReadOnly: Bool,
     on channel: Channel,
     timeoutSeconds: Int,
     credentials: RDPCredentials?,
@@ -3044,6 +3121,7 @@ private func performMCSConnectionSequence(
     onClipboardFileContents: RDPClipboardFileContentsHandler?,
     onAudioSample: RDPAudioSampleHandler?,
     onWireReceive: RDPWireReceiveHandler?,
+    onDiagnostic: RDPDiagnosticHandler?,
     wireTranscript: RDPWireTranscript?,
     cancellation: RDPConnectionCancellation?,
     shouldCancel: RDPCancellationHandler?
@@ -3788,7 +3866,8 @@ private func performMCSConnectionSequence(
                                         clipboardSentMessageData.append(packet)
                                     }
                                     clipboardSentLock.unlock()
-                                }
+                                },
+                                onDiagnostic: onDiagnostic
                             )
                         }
                         let audioChannelID = connectResponse.staticChannelAssignments.first(
@@ -3804,13 +3883,29 @@ private func performMCSConnectionSequence(
                         let deviceRedirectionChannelID = connectResponse.staticChannelAssignments.first(
                             where: { $0.name == RDPStaticVirtualChannel.rdpdr.name }
                         )?.channelID
+                        onDiagnostic?("RDPDR channelID=\(deviceRedirectionChannelID.map(String.init) ?? "nil") sharedDrive=\(sharedDirectoryURL?.path ?? "nil") readOnly=\(sharedDirectoryReadOnly)")
+                        let maximumSVCChunkSize = demandActive.serverVirtualChannelChunkSize
+                            ?? RDPStaticVirtualChannelPDU.maximumPayloadByteCount
+                        let sharedDrive = sharedDirectoryURL.map {
+                            RDPSharedDirectoryDrive(
+                                deviceID: 1,
+                                rootDirectory: $0,
+                                isReadOnly: sharedDirectoryReadOnly
+                            )
+                        }
                         let deviceRedirectionSession = deviceRedirectionChannelID.map {
                             RDPDeviceRedirectionSession(
                                 userChannelID: userChannelID,
                                 staticChannelID: $0,
                                 channel: channel,
-                                computerName: configuration.clientName
+                                computerName: configuration.clientName,
+                                sharedDrive: sharedDrive,
+                                maximumChunkByteCount: maximumSVCChunkSize,
+                                onDiagnostic: onDiagnostic
                             )
+                        }
+                        defer {
+                            deviceRedirectionSession?.closeAllHandles()
                         }
                         var clipboardMessageData: [Data] = []
                         var clipboardMessages: [RDPClipboardMessageSummary] = []
@@ -3845,7 +3940,8 @@ private func performMCSConnectionSequence(
                             for packet in finalizationResult.responseData {
                                 _ = try handleDeviceRedirectionPacket(
                                     packet,
-                                    session: deviceRedirectionSession
+                                    session: deviceRedirectionSession,
+                                    maximumChunkByteCount: maximumSVCChunkSize
                                 )
                             }
                         }
@@ -5544,9 +5640,13 @@ private func handleAudioPayload(
 
 private func handleDeviceRedirectionPacket(
     _ packet: Data,
-    session: RDPDeviceRedirectionSession
+    session: RDPDeviceRedirectionSession,
+    maximumChunkByteCount: Int? = nil
 ) throws -> Bool {
-    let (isForChannel, deviceRedirectionPDU) = try session.receivePacket(packet)
+    let (isForChannel, deviceRedirectionPDU) = try session.receivePacket(
+        packet,
+        maximumChunkByteCount: maximumChunkByteCount
+    )
     guard isForChannel else {
         return false
     }

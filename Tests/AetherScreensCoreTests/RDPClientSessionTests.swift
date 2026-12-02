@@ -1,6 +1,7 @@
 import XCTest
-import RDPKit
+@testable import RDPKit
 @testable import AetherScreensCore
+import CoreVideo
 
 final class RDPClientSessionTests: XCTestCase {
 
@@ -212,6 +213,106 @@ final class RDPClientSessionTests: XCTestCase {
             XCTAssertEqual(readData, payloadData)
             try? FileManager.default.removeItem(at: fileURL.deletingLastPathComponent())
         }
+    }
+
+    func testRDPClientSharedDirectoryAndLoopbackForwardingConfiguration() {
+        let client = RDPClient(
+            host: "winbox.example.com",
+            port: 3389,
+            username: "rdpuser",
+            password: "secret",
+            sharedDirectoryPath: "  /tmp/share-folder  ",
+            sharedDirectoryReadOnly: true,
+            requiresLoopbackForwarding: true
+        )
+
+        XCTAssertEqual(client.host, "winbox.example.com")
+        XCTAssertEqual(client.port, 3389)
+        XCTAssertEqual(client.sharedDirectoryPath, "/tmp/share-folder")
+        XCTAssertEqual(client.sharedDirectoryURL?.path, "/tmp/share-folder")
+        XCTAssertTrue(client.sharedDirectoryReadOnly)
+        XCTAssertTrue(client.requiresLoopbackForwarding)
+
+        // Fail closed when requiresLoopbackForwarding == true and no port configured
+        client.connect()
+        XCTAssertEqual(client.state, .failed("SSH forwarding is not ready"))
+
+        // Reject port 0; accept valid loopback port when disconnected/failed
+        XCTAssertFalse(client.configureLoopbackForwarding(port: 0))
+        XCTAssertTrue(client.configureLoopbackForwarding(port: 54321))
+
+        // Reject retargeting while connected
+        client.simulateStateForTesting(.connected)
+        XCTAssertFalse(client.configureLoopbackForwarding(port: 54322))
+        client.disconnect()
+        XCTAssertTrue(client.configureLoopbackForwarding(port: nil))
+    }
+
+    func testRDPConnectionConfigurationSharedDriveAndLoopbackChannels() {
+        let shareURL = URL(fileURLWithPath: "/tmp/aether-share", isDirectory: true)
+        let config = RDPConnectionConfiguration(
+            host: "win11.internal",
+            port: 3389,
+            audioPlaybackEnabled: false,
+            sharedDirectoryURL: shareURL,
+            sharedDirectoryReadOnly: true,
+            transportHost: "127.0.0.1",
+            transportPort: 45678
+        )
+        XCTAssertEqual(config.host, "win11.internal")
+        XCTAssertEqual(config.port, 3389)
+        XCTAssertEqual(config.identity.host, "win11.internal")
+        XCTAssertEqual(config.sharedDirectoryPath, shareURL.standardizedFileURL.path)
+        XCTAssertTrue(config.sharedDirectoryReadOnly)
+        XCTAssertEqual(config.transportHost, "127.0.0.1")
+        XCTAssertEqual(config.transportPort, 45678)
+        XCTAssertTrue(config.staticVirtualChannels.contains(where: { $0.name == "rdpdr" }))
+    }
+
+    func testRDPClientMediaKeysMapToExtendedScancodes() {
+        XCTAssertEqual(RDPClient.mapKeySymToScancode(MacKeyMap.RemoteSystemKey.volumeUp.keySym), RDPKeyboardScancode(code: 0x30, isExtended: true))
+        XCTAssertEqual(RDPClient.mapKeySymToScancode(MacKeyMap.RemoteSystemKey.volumeDown.keySym), RDPKeyboardScancode(code: 0x2E, isExtended: true))
+        XCTAssertEqual(RDPClient.mapKeySymToScancode(MacKeyMap.RemoteSystemKey.volumeMute.keySym), RDPKeyboardScancode(code: 0x20, isExtended: true))
+        XCTAssertEqual(RDPClient.mapKeySymToScancode(MacKeyMap.RemoteSystemKey.mediaPlayPause.keySym), RDPKeyboardScancode(code: 0x22, isExtended: true))
+        XCTAssertEqual(RDPClient.mapKeySymToScancode(MacKeyMap.RemoteSystemKey.mediaPreviousTrack.keySym), RDPKeyboardScancode(code: 0x10, isExtended: true))
+        XCTAssertEqual(RDPClient.mapKeySymToScancode(MacKeyMap.RemoteSystemKey.mediaNextTrack.keySym), RDPKeyboardScancode(code: 0x19, isExtended: true))
+    }
+
+    func testDecodedVideoSurfaceCompositorCropsMacroblockPaddedBufferToLogicalOutputRect() throws {
+        var paddedBuffer: CVPixelBuffer?
+        let status = CVPixelBufferCreate(
+            kCFAllocatorDefault,
+            1440,
+            912,
+            kCVPixelFormatType_32BGRA,
+            [kCVPixelBufferCGImageCompatibilityKey: true, kCVPixelBufferCGBitmapContextCompatibilityKey: true] as CFDictionary,
+            &paddedBuffer
+        )
+        XCTAssertEqual(status, kCVReturnSuccess)
+        let pixelBuffer = try XCTUnwrap(paddedBuffer)
+
+        let logicalRect = RDPFrameRect(left: 0, top: 0, right: 1440, bottom: 900)
+        let frame = RDPGraphicsFrameSnapshot(
+            frameID: 1,
+            surfaceID: 1,
+            codecID: RDPGFXCodecID.avc444,
+            codecName: "avc444",
+            videoCodec: .h264,
+            pixelFormat: 0x20,
+            graphicsOutputRect: logicalRect,
+            surfaceRect: logicalRect,
+            mappedOutputRect: nil,
+            destinationRect: logicalRect,
+            regionRects: [logicalRect],
+            encodedVideoData: Data(),
+            avc444SubframeLayout: .yuv420Only,
+            contentKind: .video
+        )
+
+        let compositor = RDPDecodedVideoSurfaceCompositor()
+        let presentation = try compositor.presentation(for: frame, decodedImageBuffer: pixelBuffer)
+        XCTAssertEqual(CVPixelBufferGetWidth(presentation.imageBuffer), 1440)
+        XCTAssertEqual(CVPixelBufferGetHeight(presentation.imageBuffer), 900)
     }
 }
 

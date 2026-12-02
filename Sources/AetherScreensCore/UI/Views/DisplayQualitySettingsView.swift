@@ -35,6 +35,9 @@ struct DisplayQualitySettingsView: View {
                 .padding(.vertical, 14)
                 .background(.regularMaterial)
             }
+            #if os(macOS)
+            .background(Color(nsColor: .windowBackgroundColor))
+            #endif
             .frame(minWidth: 440, idealWidth: 460, maxWidth: 500)
             .navigationTitle(AppLocalization.string("Display Quality"))
             #if canImport(UIKit)

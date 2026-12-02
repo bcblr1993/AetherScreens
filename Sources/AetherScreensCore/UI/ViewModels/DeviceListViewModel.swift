@@ -262,13 +262,41 @@ public final class DeviceListViewModel: ObservableObject {
     public func importFromSSHConfig(contents: String) -> Int {
         let entries = SSHConfigParser.parse(contents)
         var newDevices: [RemoteDevice] = []
+        var existingManagedKeys = (try? managedSSHKeys()) ?? []
         for entry in entries {
-            guard let sshSettings = entry.toSSHConnectionSettings() else { continue }
             let existing = (devices + newDevices).contains {
                 $0.name.caseInsensitiveCompare(entry.alias) == .orderedSame
                     || $0.host.caseInsensitiveCompare(entry.hostName) == .orderedSame
             }
             guard !existing else { continue }
+            var auth: SSHConnectionSettings.Authentication = .password
+            if let rawIdentityPath = entry.identityFile?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !rawIdentityPath.isEmpty {
+                let expandedPath = (rawIdentityPath as NSString).expandingTildeInPath
+                let resolvedURL: URL
+                if expandedPath.hasPrefix("/") {
+                    resolvedURL = URL(fileURLWithPath: expandedPath)
+                } else {
+                    resolvedURL = FileManager.default.homeDirectoryForCurrentUser
+                        .appendingPathComponent(".ssh", isDirectory: true)
+                        .appendingPathComponent(expandedPath)
+                }
+                if FileManager.default.isReadableFile(atPath: resolvedURL.path),
+                   let handle = try? FileHandle(forReadingFrom: resolvedURL) {
+                    let data = (try? handle.read(upToCount: SSHPrivateKey.maximumSize + 1)) ?? Data()
+                    try? handle.close()
+                    if let decoded = try? SSHPrivateKey.decode(data),
+                       let fingerprint = try? SSHPrivateKey.fingerprint(decoded) {
+                        if let matched = existingManagedKeys.first(where: { $0.fingerprint == fingerprint }) {
+                            auth = .privateKey(matched.id)
+                        } else if let importedKey = try? importManagedSSHKey(data) {
+                            existingManagedKeys.append(importedKey)
+                            auth = .privateKey(importedKey.id)
+                        }
+                    }
+                }
+            }
+            guard let sshSettings = entry.toSSHConnectionSettings(authentication: auth) else { continue }
             let dev = RemoteDevice(
                 name: entry.alias,
                 host: entry.hostName,
@@ -678,6 +706,7 @@ public final class DeviceListViewModel: ObservableObject {
                 try Task.checkCancellation()
                 store.mergeTailscaleDevices(nodes)
                 reload()
+                Task { [weak self] in await self?.syncService.notifyLibraryChanged() }
                 statusNotice = "Synced \(nodes.count) nodes from Tailscale"
                 return
             } catch {
@@ -694,6 +723,7 @@ public final class DeviceListViewModel: ObservableObject {
             try Task.checkCancellation()
             store.mergeTailscaleDevices(nodes)
             reload()
+            Task { [weak self] in await self?.syncService.notifyLibraryChanged() }
             statusNotice = "Synced \(nodes.count) nodes from Tailscale"
         } catch {
             if !Task.isCancelled { errorMessage = error.localizedDescription }

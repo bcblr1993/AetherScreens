@@ -38,7 +38,7 @@ final class RDPClipboardFileDownloaderTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("escaped.txt").path))
     }
 
-    func testMissingResponseTimesOutAndRemainingFilesStillComplete() async throws {
+    func testMissingResponseTimesOutAndFailsBatchCleanly() async throws {
         let downloader = RDPClipboardFileDownloader(chunkTimeout: 0.2, temporaryRoot: root)
         final class SilentSession: RDPClipboardFileRangeRequester, @unchecked Sendable {
             func requestRemoteFileRange(streamID: UInt32, fileIndex: Int32, position: UInt64, requestedByteCount: UInt32) throws {}
@@ -47,11 +47,13 @@ final class RDPClipboardFileDownloaderTests: XCTestCase {
         let lost = descriptor("lost.bin", size: 10)
         let empty = descriptor("empty.txt", size: 0)
         let started = Date()
-        let urls = try await download([lost, empty], with: downloader, session: SilentSession())
+        let result = try await downloadWithFailureOutcome([lost, empty], with: downloader, session: SilentSession())
 
         XCTAssertLessThan(Date().timeIntervalSince(started), 2)
-        XCTAssertEqual(urls.map(\.lastPathComponent), ["empty.txt"])
-        XCTAssertFalse(FileManager.default.fileExists(atPath: urls[0].deletingLastPathComponent().appendingPathComponent("lost.bin").path))
+        XCTAssertTrue(result.didFail)
+        XCTAssertTrue(result.urls.isEmpty)
+        let remaining = try FileManager.default.contentsOfDirectory(atPath: root.path)
+        XCTAssertTrue(remaining.isEmpty, "Failed download batch must clean up partial temporary directory")
     }
 
     func testMultiChunkFileIsStreamedInOrder() async throws {
@@ -125,14 +127,32 @@ final class RDPClipboardFileDownloaderTests: XCTestCase {
         with downloader: RDPClipboardFileDownloader,
         session: any RDPClipboardFileRangeRequester
     ) async throws -> [URL] {
-        let done = expectation(description: "download completed")
+        let result = try await downloadWithFailureOutcome(descriptors, with: downloader, session: session)
+        XCTAssertFalse(result.didFail)
+        return result.urls
+    }
+
+    private func downloadWithFailureOutcome(
+        _ descriptors: [RDPClipboardFileDescriptorW],
+        with downloader: RDPClipboardFileDownloader,
+        session: any RDPClipboardFileRangeRequester
+    ) async throws -> (urls: [URL], didFail: Bool) {
+        let done = expectation(description: "download settled")
         let box = URLBox()
-        downloader.downloadFiles(descriptors: descriptors, session: session) { urls in
-            box.urls = urls
-            done.fulfill()
-        }
+        downloader.downloadFiles(
+            descriptors: descriptors,
+            session: session,
+            onCompleted: { urls in
+                box.urls = urls
+                done.fulfill()
+            },
+            onFailed: {
+                box.didFail = true
+                done.fulfill()
+            }
+        )
         await fulfillment(of: [done], timeout: 5)
-        return box.urls
+        return (box.urls, box.didFail)
     }
 }
 
@@ -161,6 +181,7 @@ private final class SliceSession: RDPClipboardFileRangeRequester, @unchecked Sen
 
 private final class URLBox: @unchecked Sendable {
     var urls: [URL] = []
+    var didFail = false
 }
 
 final class RDPClipboardFilePathTests: XCTestCase {

@@ -75,19 +75,21 @@ struct RDPStaticVirtualChannelPDU: Equatable, Sendable {
 
     static func chunkPayload(
         _ payload: Data,
-        maximumChunkByteCount: Int = maximumPayloadByteCount
+        maximumChunkByteCount: Int = maximumPayloadByteCount,
+        includeShowProtocol: Bool = true
     ) -> [RDPStaticVirtualChannelPDU] {
+        let baseFlags: UInt32 = includeShowProtocol ? RDPStaticVirtualChannelFlags.showProtocol : 0
         guard !payload.isEmpty else {
             return [RDPStaticVirtualChannelPDU(
                 totalLength: 0,
-                flags: RDPStaticVirtualChannelFlags.completeWithShowProtocol,
+                flags: RDPStaticVirtualChannelFlags.complete | baseFlags,
                 payload: Data()
             )]
         }
         guard payload.count > maximumChunkByteCount else {
             return [RDPStaticVirtualChannelPDU(
                 totalLength: UInt32(payload.count),
-                flags: RDPStaticVirtualChannelFlags.completeWithShowProtocol,
+                flags: RDPStaticVirtualChannelFlags.complete | baseFlags,
                 payload: payload
             )]
         }
@@ -100,7 +102,7 @@ struct RDPStaticVirtualChannelPDU: Equatable, Sendable {
             let chunkData = payload.subdata(in: offset ..< offset + chunkLength)
             let isFirst = (offset == 0)
             let isLast = (offset + chunkLength == payload.count)
-            var flags = RDPStaticVirtualChannelFlags.showProtocol
+            var flags = baseFlags
             if isFirst {
                 flags |= RDPStaticVirtualChannelFlags.first
             }
@@ -179,7 +181,6 @@ struct RDPStaticVirtualChannelPDU: Equatable, Sendable {
         }
         let hasFirst = flags & RDPStaticVirtualChannelFlags.first != 0
         let hasLast = flags & RDPStaticVirtualChannelFlags.last != 0
-        let hasShowProtocol = flags & RDPStaticVirtualChannelFlags.showProtocol != 0
         let flowControlFlags = RDPStaticVirtualChannelFlags.suspend | RDPStaticVirtualChannelFlags.resume
         let flowControl = flags & flowControlFlags
         let isFlowControl = flowControl != 0
@@ -202,12 +203,10 @@ struct RDPStaticVirtualChannelPDU: Equatable, Sendable {
             guard totalLength == 0, payload.isEmpty else {
                 throw RDPDecodeError.invalidStaticVirtualChannelPDU
             }
-        } else if !hasFirst && !hasLast && !hasShowProtocol {
-            guard totalLength == UInt32(payload.count) else {
-                throw RDPDecodeError.invalidStaticVirtualChannelPDU
-            }
         } else {
-            guard hasShowProtocol else {
+            // Multi-chunk fragments (first without last, continuation with flags == 0, or last without first)
+            // may omit CHANNEL_FLAG_SHOW_PROTOCOL when CHANNEL_OPTION_SHOW_PROTOCOL was not negotiated.
+            guard totalLength >= UInt32(payload.count) else {
                 throw RDPDecodeError.invalidStaticVirtualChannelPDU
             }
         }
@@ -261,20 +260,12 @@ struct RDPStaticVirtualChannelReassembler: Sendable {
             }
             return pdu
         }
-        if pdu.isStandalone {
-            guard totalLength == nil else {
-                reset()
-                throw RDPDecodeError.invalidStaticVirtualChannelPDU
-            }
+        if totalLength == nil && pdu.isStandalone {
             return pdu
         }
 
         let hasFirst = pdu.flags & RDPStaticVirtualChannelFlags.first != 0
         let hasLast = pdu.flags & RDPStaticVirtualChannelFlags.last != 0
-        guard pdu.flags & RDPStaticVirtualChannelFlags.showProtocol != 0 else {
-            reset()
-            throw RDPDecodeError.invalidStaticVirtualChannelPDU
-        }
 
         if hasFirst {
             guard totalLength == nil, pdu.totalLength >= UInt32(pdu.payload.count) else {

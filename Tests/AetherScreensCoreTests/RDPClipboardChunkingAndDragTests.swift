@@ -466,6 +466,43 @@ final class RDPClipboardChunkingAndDragTests: XCTestCase {
         XCTAssertEqual(cursor32.hotspotY, 1)
         XCTAssertEqual(Array(cursor32.pixels.prefix(4)), [100, 150, 200, 255])
         XCTAssertNotNil(cursor32.makeCGImage())
+
+        // 2x2 1-bpp monochrome cursor (bottom-up):
+        // Top row y=0 (srcRow=1): x=0 (and=1, xor=1 -> inverted I-Beam dark), x=1 (and=1, xor=0 -> transparent)
+        // Bottom row y=1 (srcRow=0): x=0 (and=0, xor=0 -> opaque black), x=1 (and=0, xor=1 -> opaque white)
+        let xor1 = Data([0x40, 0x00, 0x80, 0x00]) // row0: 0b01..., row1: 0b10...
+        let and1 = Data([0x00, 0x00, 0xC0, 0x00]) // row0: 0b00..., row1: 0b11...
+        let image1 = RDPRemotePointerImage(
+            cacheIndex: 1,
+            hotSpot: RDPRemotePoint(x: 0, y: 1),
+            width: 2,
+            height: 2,
+            xorBitsPerPixel: 1,
+            xorMaskData: xor1,
+            andMaskData: and1
+        )
+        let cursor1 = try XCTUnwrap(RDPClient.decodeRemotePointerImage(image1))
+        XCTAssertEqual(Array(cursor1.pixels[0..<4]), [0, 0, 0, 255])       // (0,0) inverted -> opaque dark
+        XCTAssertEqual(Array(cursor1.pixels[4..<8]), [0, 0, 0, 0])         // (1,0) transparent
+        XCTAssertEqual(Array(cursor1.pixels[8..<12]), [0, 0, 0, 255])      // (0,1) opaque black
+        XCTAssertEqual(Array(cursor1.pixels[12..<16]), [255, 255, 255, 255]) // (1,1) opaque white
+        XCTAssertNotNil(cursor1.makeCGImage())
+
+        // 2x1 16-bpp RGB565 cursor: pure blue (0x001F), opaque
+        let xor16 = Data([0x1F, 0x00, 0x00, 0x00])
+        let and16 = Data([0x40, 0x00]) // x=0 opaque, x=1 transparent
+        let image16 = RDPRemotePointerImage(
+            cacheIndex: 2,
+            hotSpot: RDPRemotePoint(x: 0, y: 0),
+            width: 2,
+            height: 1,
+            xorBitsPerPixel: 16,
+            xorMaskData: xor16,
+            andMaskData: and16
+        )
+        let cursor16 = try XCTUnwrap(RDPClient.decodeRemotePointerImage(image16))
+        XCTAssertEqual(Array(cursor16.pixels[0..<4]), [255, 0, 0, 255])
+        XCTAssertEqual(Array(cursor16.pixels[4..<8]), [0, 0, 0, 0])
     }
 
     @MainActor
@@ -489,5 +526,38 @@ final class RDPClipboardChunkingAndDragTests: XCTestCase {
 
         // First timer would have fired at 80ms; verify "Second notice" was not prematurely cleared
         XCTAssertEqual(session.fileUploadNotice, "Second notice")
+    }
+
+    func testClipboardClientCapabilitiesAdvertiseNoFilePathsAndHugeFiles() {
+        let serverFlags: UInt32 = RDPClipboardCapabilityFlags.useLongFormatNames
+            | RDPClipboardCapabilityFlags.streamFileClipEnabled
+            | RDPClipboardCapabilityFlags.fileClipNoFilePaths
+            | RDPClipboardCapabilityFlags.canLockClipData
+            | RDPClipboardCapabilityFlags.hugeFileSupportEnabled
+        let negotiated = RDPClipboardSession.clientGeneralFlags(serverGeneralFlags: serverFlags)
+        XCTAssertNotEqual(negotiated & RDPClipboardCapabilityFlags.useLongFormatNames, 0)
+        XCTAssertNotEqual(negotiated & RDPClipboardCapabilityFlags.streamFileClipEnabled, 0)
+        XCTAssertNotEqual(negotiated & RDPClipboardCapabilityFlags.fileClipNoFilePaths, 0)
+        XCTAssertNotEqual(negotiated & RDPClipboardCapabilityFlags.hugeFileSupportEnabled, 0)
+        XCTAssertEqual(negotiated & RDPClipboardCapabilityFlags.canLockClipData, 0)
+    }
+
+    func testStaticVirtualChannelReassemblyWithoutShowProtocolFlag() throws {
+        let largeData = Data((0..<(65 * 1024)).map { UInt8($0 & 0xFF) })
+        let chunks = RDPStaticVirtualChannelPDU.chunkPayload(largeData, includeShowProtocol: false)
+        XCTAssertGreaterThan(chunks.count, 1)
+        for chunk in chunks {
+            XCTAssertEqual(chunk.flags & RDPStaticVirtualChannelFlags.showProtocol, 0)
+            let parsed = try RDPStaticVirtualChannelPDU.parse(fromUserData: chunk.encodedUserData())
+            XCTAssertEqual(parsed.payload, chunk.payload)
+        }
+
+        var reassembler = RDPStaticVirtualChannelReassembler()
+        var assembled: RDPStaticVirtualChannelPDU?
+        for chunk in chunks {
+            let parsed = try RDPStaticVirtualChannelPDU.parse(fromUserData: chunk.encodedUserData())
+            assembled = try reassembler.append(parsed)
+        }
+        XCTAssertEqual(assembled?.payload, largeData)
     }
 }

@@ -843,6 +843,18 @@
 "Reset Filters" = "重置筛选条件";
 "Send" = "发送";
 "Edit" = "编辑";
+"Tag" = "标签";
+"Tag Name (e.g. Prod, Lab)" = "标签名称（例如：Prod, Lab）";
+"Computers" = "电脑";
+"Select All" = "全选";
+"Clear Selection" = "清除选择";
+"Assign Tag" = "添加标签";
+"Remove Tag" = "移除标签";
+"Bulk Tag Computers" = "批量管理标签";
+"Bulk Tag Computers…" = "批量管理标签…";
+"Updated tags on %d computer(s)" = "已更新 %d 台电脑的标签";
+"Authenticating with Windows..." = "正在向 Windows 验证身份…";
+"Initializing RDP session..." = "正在初始化 RDP 会话…";
 
 
 

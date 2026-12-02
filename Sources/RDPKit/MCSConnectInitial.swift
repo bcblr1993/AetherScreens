@@ -24,12 +24,12 @@ struct RDPStaticVirtualChannel: Equatable, Sendable {
         name: "cliprdr",
         options: ChannelOptions.initialized
             | ChannelOptions.encryptRDP
-            | ChannelOptions.compressRDP
     )
 
     static let rdpdr = RDPStaticVirtualChannel(
         name: "rdpdr",
         options: ChannelOptions.initialized
+            | ChannelOptions.encryptRDP
     )
 
     static let rdpsnd = RDPStaticVirtualChannel(

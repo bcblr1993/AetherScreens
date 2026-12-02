@@ -53,10 +53,22 @@ public final class RDPClient: @unchecked Sendable {
     public var onFileUploadProgress: (@Sendable (String, UInt64, UInt64) -> Void)?
     public var onFileDownloadProgress: (@Sendable (String, UInt64, UInt64) -> Void)?
     public var onCursorReceived: (@Sendable (RFBRemoteCursor?) -> Void)?
+    public var onBytesReceived: (@Sendable (Int) -> Void)?
     public var onTransportRTT: (@Sendable (Double) -> Void)?
     public var onAudioSampleReceived: (@Sendable (RDPAudioSample) -> Void)?
     public var audioEnabled: Bool = true
+    public let sharedDirectoryPath: String?
+    public let sharedDirectoryReadOnly: Bool
+    public let requiresLoopbackForwarding: Bool
 
+    public var sharedDirectoryURL: URL? {
+        guard let sharedDirectoryPath else { return nil }
+        let expanded = (sharedDirectoryPath as NSString).expandingTildeInPath
+        return URL(fileURLWithPath: expanded, isDirectory: true).standardizedFileURL
+    }
+
+    private var loopbackForwardingPort: UInt16?
+    private var pendingTransportRTTMs: Double?
     private var connectionTask: Task<Void, Never>?
     private var connectionGeneration: UInt64 = 0
     private var activeCancellation: RDPConnectionCancellation?
@@ -82,14 +94,37 @@ public final class RDPClient: @unchecked Sendable {
         password: String? = nil,
         width: Int = 1920,
         height: Int = 1080,
-        audioEnabled: Bool = true
+        audioEnabled: Bool = true,
+        sharedDirectoryPath: String? = nil,
+        sharedDirectoryReadOnly: Bool = false,
+        requiresLoopbackForwarding: Bool = false
     ) {
         self.host = host
         self.port = port
         self.username = username
         self.password = password
         self.audioEnabled = audioEnabled
+        let trimmedShare = sharedDirectoryPath?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.sharedDirectoryPath = (trimmedShare?.isEmpty == false) ? trimmedShare : nil
+        self.sharedDirectoryReadOnly = sharedDirectoryReadOnly
+        self.requiresLoopbackForwarding = requiresLoopbackForwarding
         self.framebuffer = Framebuffer(width: width, height: height)
+    }
+
+    /// Route a disconnected client's next socket through a local forwarding
+    /// listener while preserving the logical remote host and credentials.
+    @discardableResult
+    public func configureLoopbackForwarding(port: UInt16?) -> Bool {
+        guard port != 0 else { return false }
+        inputLock.lock()
+        defer { inputLock.unlock() }
+        switch state {
+        case .disconnected, .failed:
+            loopbackForwardingPort = port
+            return true
+        default:
+            return false
+        }
     }
 
     public func setInputEnabled(_ enabled: Bool) {
@@ -114,6 +149,15 @@ public final class RDPClient: @unchecked Sendable {
         default: return
         }
 
+        inputLock.lock()
+        let forwardedPort = loopbackForwardingPort
+        inputLock.unlock()
+
+        guard !requiresLoopbackForwarding || forwardedPort != nil else {
+            state = .failed("SSH forwarding is not ready")
+            return
+        }
+
         let user = username?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let pass = password ?? ""
 
@@ -122,18 +166,35 @@ public final class RDPClient: @unchecked Sendable {
             return
         }
 
+        var resolvedShareURL: URL?
+        if let shareURL = self.sharedDirectoryURL {
+            var isDir: ObjCBool = false
+            if FileManager.default.fileExists(atPath: shareURL.path, isDirectory: &isDir), isDir.boolValue {
+                resolvedShareURL = shareURL
+            } else {
+                AppLogger.shared.error("Shared directory does not exist or is not a folder: \(shareURL.path)", category: "RDP")
+            }
+        }
+
         state = .connecting
-        AppLogger.shared.info("Initiating RDP connection to \(host):\(port) as \(user)", category: "RDP")
+        AppLogger.shared.info(
+            forwardedPort == nil
+                ? "Initiating RDP connection to \(host):\(port) as \(user)"
+                : "Initiating RDP connection to \(host):\(port) via loopback port \(forwardedPort!) as \(user)",
+            category: "RDP"
+        )
 
         let cancellation = RDPConnectionCancellation()
         inputLock.lock()
         connectionGeneration &+= 1
         let generation = connectionGeneration
         self.activeCancellation = cancellation
+        self.pendingTransportRTTMs = nil
         inputLock.unlock()
         let isAudioEnabled = self.audioEnabled
+        let isShareReadOnly = self.sharedDirectoryReadOnly
 
-        connectionTask = Task.detached { [weak self, host, port, user, pass, isAudioEnabled, generation] in
+        connectionTask = Task.detached { [weak self, host, port, forwardedPort, user, pass, isAudioEnabled, resolvedShareURL, isShareReadOnly, generation] in
             guard let self else { return }
 
             let credentials: RDPCredentials?
@@ -163,7 +224,11 @@ public final class RDPClient: @unchecked Sendable {
                 clipboardEnabled: true,
                 audioPlaybackEnabled: isAudioEnabled,
                 earlyUserAuthorizationEnabled: false,
-                graphicsCapabilityProfile: .automatic
+                graphicsCapabilityProfile: .automatic,
+                sharedDirectoryURL: resolvedShareURL,
+                sharedDirectoryReadOnly: isShareReadOnly,
+                transportHost: forwardedPort != nil ? "127.0.0.1" : nil,
+                transportPort: forwardedPort
             )
 
             let decodeQueue = RDPLatestFrameDecodeQueue(
@@ -250,10 +315,30 @@ public final class RDPClient: @unchecked Sendable {
                     )
                 },
                 onClipboardFileContents: { [weak self] response in
+                    AppLogger.shared.info("CLIPRDR fileContentsResponse streamID=\(response.streamID) ok=\(response.ok) bytes=\(response.data.count)", category: "RDP")
                     self?.fileDownloader.handleFileContentsResponse(response)
                 },
                 onAudioSample: { [weak self] sample in
                     self?.onAudioSampleReceived?(sample)
+                },
+                onWireReceive: { [weak self] sample in
+                    self?.onBytesReceived?(sample.byteCount)
+                },
+                onTransportRTT: { [weak self] milliseconds in
+                    guard let self else { return }
+                    self.inputLock.lock()
+                    let isCurrent = self.connectionGeneration == generation
+                    let shouldEmitNow = isCurrent && self.state == .connected
+                    if isCurrent && !shouldEmitNow {
+                        self.pendingTransportRTTMs = milliseconds
+                    }
+                    self.inputLock.unlock()
+                    if shouldEmitNow {
+                        self.onTransportRTT?(milliseconds)
+                    }
+                },
+                onDiagnostic: { message in
+                    AppLogger.shared.info(message, category: "RDP")
                 },
                 cancellation: cancellation
             )
@@ -263,8 +348,10 @@ public final class RDPClient: @unchecked Sendable {
                 self.transition(to: .disconnected, generation: generation)
             } else if report.status == "failure" {
                 let errDesc = report.error ?? "Connection failed"
+                AppLogger.shared.error("RDP session ended with failure (stage=\(report.stage)): \(errDesc)", category: "RDP")
                 self.transition(to: .failed(errDesc), generation: generation)
             } else {
+                AppLogger.shared.info("RDP session ended cleanly (stage=\(report.stage))", category: "RDP")
                 self.transition(to: .disconnected, generation: generation)
             }
         }
@@ -282,6 +369,7 @@ public final class RDPClient: @unchecked Sendable {
         pendingFormatListAck = nil
         displayControlSession = nil
         pendingDisplayResolution = nil
+        pendingTransportRTTMs = nil
         lastPublishedFiles.removeAll(keepingCapacity: false)
         keyTranslator = RDPKeyTranslator()
         inputLock.unlock()
@@ -299,6 +387,7 @@ public final class RDPClient: @unchecked Sendable {
         pendingFormatListAck = nil
         displayControlSession = nil
         pendingDisplayResolution = nil
+        pendingTransportRTTMs = nil
         lastPublishedFiles.removeAll(keepingCapacity: false)
         keyTranslator = RDPKeyTranslator()
         connectionTask?.cancel()
@@ -365,14 +454,24 @@ public final class RDPClient: @unchecked Sendable {
     }
 
     private func transition(to newState: State, generation: UInt64) {
-        if Thread.isMainThread {
-            if isCurrentGeneration(generation) {
-                self.state = newState
+        let applyState: () -> Void = { [weak self] in
+            guard let self, self.isCurrentGeneration(generation) else { return }
+            self.state = newState
+            if newState == .connected {
+                self.inputLock.lock()
+                let pendingRTT = self.pendingTransportRTTMs
+                self.pendingTransportRTTMs = nil
+                self.inputLock.unlock()
+                if let pendingRTT {
+                    self.onTransportRTT?(pendingRTT)
+                }
             }
+        }
+        if Thread.isMainThread {
+            applyState()
         } else {
-            Task { @MainActor [weak self] in
-                guard let self, self.isCurrentGeneration(generation) else { return }
-                self.state = newState
+            Task { @MainActor in
+                applyState()
             }
         }
     }
@@ -422,8 +521,9 @@ public final class RDPClient: @unchecked Sendable {
         let hotspotX = min(max(0, Int(image.hotSpot.x)), width - 1)
         let hotspotY = min(max(0, Int(image.hotSpot.y)), height - 1)
         let bpp = Int(image.xorBitsPerPixel)
-        guard bpp == 24 || bpp == 32 else { return nil }
-        let xorStride = (((width * bpp + 7) / 8) + 1) & ~1
+        guard bpp == 1 || bpp == 15 || bpp == 16 || bpp == 24 || bpp == 32 else { return nil }
+        let storageBpp = (bpp == 15) ? 16 : bpp
+        let xorStride = (((width * storageBpp + 7) / 8) + 1) & ~1
         let andStride = (((width + 7) / 8) + 1) & ~1
         guard image.xorMaskData.count >= xorStride * height,
               image.andMaskData.count >= andStride * height else { return nil }
@@ -449,6 +549,34 @@ public final class RDPClient: @unchecked Sendable {
                         }
                     }
 
+                    @inline(__always)
+                    func writeMaskedBGR(
+                        _ dstRow: UnsafeMutablePointer<UInt8>,
+                        offset: Int,
+                        b: UInt8,
+                        g: UInt8,
+                        r: UInt8,
+                        andBit: Bool
+                    ) {
+                        if !andBit {
+                            dstRow[offset] = b
+                            dstRow[offset + 1] = g
+                            dstRow[offset + 2] = r
+                            dstRow[offset + 3] = 255
+                        } else if b != 0 || g != 0 || r != 0 {
+                            // Inverted XOR pixel (e.g. I-beam cursor): render with high-contrast dark fill
+                            dstRow[offset] = 255 - b
+                            dstRow[offset + 1] = 255 - g
+                            dstRow[offset + 2] = 255 - r
+                            dstRow[offset + 3] = 255
+                        } else {
+                            dstRow[offset] = 0
+                            dstRow[offset + 1] = 0
+                            dstRow[offset + 2] = 0
+                            dstRow[offset + 3] = 0
+                        }
+                    }
+
                     for y in 0..<height {
                         // MS-RDPBCGR 2.2.9.1.1.4.4 pointer bitmaps are stored bottom-up.
                         let srcRow = height - 1 - y
@@ -458,7 +586,54 @@ public final class RDPClient: @unchecked Sendable {
                         for x in 0..<width {
                             let andBit = (andRow[x / 8] & UInt8(0x80 >> (x % 8))) != 0
                             let dstOffset = x * 4
-                            if bpp == 32 {
+                            switch bpp {
+                            case 1:
+                                let xorBit = (xorRow[x / 8] & UInt8(0x80 >> (x % 8))) != 0
+                                if !andBit {
+                                    let fill: UInt8 = xorBit ? 255 : 0
+                                    dstRow[dstOffset] = fill
+                                    dstRow[dstOffset + 1] = fill
+                                    dstRow[dstOffset + 2] = fill
+                                    dstRow[dstOffset + 3] = 255
+                                } else if xorBit {
+                                    // Monochrome inverted XOR pixel (e.g. Windows I-Beam) -> high-contrast dark
+                                    dstRow[dstOffset] = 0
+                                    dstRow[dstOffset + 1] = 0
+                                    dstRow[dstOffset + 2] = 0
+                                    dstRow[dstOffset + 3] = 255
+                                } else {
+                                    dstRow[dstOffset] = 0
+                                    dstRow[dstOffset + 1] = 0
+                                    dstRow[dstOffset + 2] = 0
+                                    dstRow[dstOffset + 3] = 0
+                                }
+                            case 15:
+                                let raw = UInt16(xorRow[x * 2]) | (UInt16(xorRow[x * 2 + 1]) << 8)
+                                let b5 = UInt8(raw & 0x1F)
+                                let g5 = UInt8((raw >> 5) & 0x1F)
+                                let r5 = UInt8((raw >> 10) & 0x1F)
+                                writeMaskedBGR(
+                                    dstRow,
+                                    offset: dstOffset,
+                                    b: (b5 << 3) | (b5 >> 2),
+                                    g: (g5 << 3) | (g5 >> 2),
+                                    r: (r5 << 3) | (r5 >> 2),
+                                    andBit: andBit
+                                )
+                            case 16:
+                                let raw = UInt16(xorRow[x * 2]) | (UInt16(xorRow[x * 2 + 1]) << 8)
+                                let b5 = UInt8(raw & 0x1F)
+                                let g6 = UInt8((raw >> 5) & 0x3F)
+                                let r5 = UInt8((raw >> 11) & 0x1F)
+                                writeMaskedBGR(
+                                    dstRow,
+                                    offset: dstOffset,
+                                    b: (b5 << 3) | (b5 >> 2),
+                                    g: (g6 << 2) | (g6 >> 4),
+                                    r: (r5 << 3) | (r5 >> 2),
+                                    andBit: andBit
+                                )
+                            case 32:
                                 let b = xorRow[x * 4]
                                 let g = xorRow[x * 4 + 1]
                                 let r = xorRow[x * 4 + 2]
@@ -470,43 +645,18 @@ public final class RDPClient: @unchecked Sendable {
                                     dstRow[dstOffset + 1] = UInt8((UInt16(g) * alpha + 127) / 255)
                                     dstRow[dstOffset + 2] = UInt8((UInt16(r) * alpha + 127) / 255)
                                     dstRow[dstOffset + 3] = a
-                                } else if !andBit {
-                                    dstRow[dstOffset] = b
-                                    dstRow[dstOffset + 1] = g
-                                    dstRow[dstOffset + 2] = r
-                                    dstRow[dstOffset + 3] = 255
-                                } else if b != 0 || g != 0 || r != 0 {
-                                    // Inverted XOR pixel (e.g. I-beam cursor): render with high-contrast dark fill
-                                    dstRow[dstOffset] = 255 - b
-                                    dstRow[dstOffset + 1] = 255 - g
-                                    dstRow[dstOffset + 2] = 255 - r
-                                    dstRow[dstOffset + 3] = 255
                                 } else {
-                                    dstRow[dstOffset] = 0
-                                    dstRow[dstOffset + 1] = 0
-                                    dstRow[dstOffset + 2] = 0
-                                    dstRow[dstOffset + 3] = 0
+                                    writeMaskedBGR(dstRow, offset: dstOffset, b: b, g: g, r: r, andBit: andBit)
                                 }
-                            } else {
-                                let b = xorRow[x * 3]
-                                let g = xorRow[x * 3 + 1]
-                                let r = xorRow[x * 3 + 2]
-                                if !andBit {
-                                    dstRow[dstOffset] = b
-                                    dstRow[dstOffset + 1] = g
-                                    dstRow[dstOffset + 2] = r
-                                    dstRow[dstOffset + 3] = 255
-                                } else if b != 0 || g != 0 || r != 0 {
-                                    dstRow[dstOffset] = 255 - b
-                                    dstRow[dstOffset + 1] = 255 - g
-                                    dstRow[dstOffset + 2] = 255 - r
-                                    dstRow[dstOffset + 3] = 255
-                                } else {
-                                    dstRow[dstOffset] = 0
-                                    dstRow[dstOffset + 1] = 0
-                                    dstRow[dstOffset + 2] = 0
-                                    dstRow[dstOffset + 3] = 0
-                                }
+                            default: // 24
+                                writeMaskedBGR(
+                                    dstRow,
+                                    offset: dstOffset,
+                                    b: xorRow[x * 3],
+                                    g: xorRow[x * 3 + 1],
+                                    r: xorRow[x * 3 + 2],
+                                    andBit: andBit
+                                )
                             }
                         }
                     }
@@ -564,6 +714,11 @@ public final class RDPClient: @unchecked Sendable {
             events.append(.verticalWheel(rotation: 120, x: x, y: y))
         } else if buttonMask.contains(.scrollDown) {
             events.append(.verticalWheel(rotation: -120, x: x, y: y))
+        }
+        if buttonMask.contains(.scrollLeft) {
+            events.append(.horizontalWheel(rotation: -120, x: x, y: y))
+        } else if buttonMask.contains(.scrollRight) {
+            events.append(.horizontalWheel(rotation: 120, x: x, y: y))
         }
 
         lastButtons = buttonMask
@@ -734,6 +889,14 @@ public final class RDPClient: @unchecked Sendable {
         case 0xffc7: return RDPKeyboardScancode(code: 0x44) // F10
         case 0xffc8: return RDPKeyboardScancode(code: 0x57) // F11
         case 0xffc9: return RDPKeyboardScancode(code: 0x58) // F12
+
+        // XF86 Media & Volume keys
+        case 0x1008FF11: return RDPKeyboardScancode(code: 0x2E, isExtended: true) // Volume Down
+        case 0x1008FF12: return RDPKeyboardScancode(code: 0x20, isExtended: true) // Volume Mute
+        case 0x1008FF13: return RDPKeyboardScancode(code: 0x30, isExtended: true) // Volume Up
+        case 0x1008FF14: return RDPKeyboardScancode(code: 0x22, isExtended: true) // Media Play/Pause
+        case 0x1008FF16: return RDPKeyboardScancode(code: 0x10, isExtended: true) // Media Previous Track
+        case 0x1008FF17: return RDPKeyboardScancode(code: 0x19, isExtended: true) // Media Next Track
 
         default: return nil
         }

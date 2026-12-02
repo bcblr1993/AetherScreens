@@ -6,9 +6,9 @@ cd "$DIR"
 
 echo "==> Cleaning up test build artifacts and temporary files..."
 
-# 1. Clean intermediate test directories in build/, preserving build/release
+# 1. Clean intermediate test directories in build/, preserving build/release and build/app-store-*
 if [ -d "$DIR/build" ]; then
-    find "$DIR/build" -mindepth 1 -maxdepth 1 ! -name "release" -exec rm -rf {} + 2>/dev/null || true
+    find "$DIR/build" -mindepth 1 -maxdepth 1 ! -name "release" ! -name "app-store-*" -exec rm -rf {} + 2>/dev/null || true
     # Also clean any staging directories and unpacked app bundle inside build/release
     rm -rf "$DIR/build/release/staging."* "$DIR/build/release/AetherScreens.app" 2>/dev/null || true
 fi

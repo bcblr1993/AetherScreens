@@ -66,7 +66,15 @@ public struct ConnectionLink {
             switch hostLower {
             case "connect":
                 guard components.path.isEmpty || components.path == "/", let host = query["host"] else { throw Failure.invalid }
-                let proto: RemoteDevice.RemoteProtocol? = query["protocol"].flatMap { RemoteDevice.RemoteProtocol(rawValue: $0.uppercased()) }
+                let proto: RemoteDevice.RemoteProtocol?
+                if let rawProto = query["protocol"] {
+                    guard let parsed = RemoteDevice.RemoteProtocol(rawValue: rawProto.uppercased()) else {
+                        throw Failure.unsupportedOption
+                    }
+                    proto = parsed
+                } else {
+                    proto = nil
+                }
                 let defaultPort = proto == .rdp ? "3389" : "5900"
                 let deviceType: RemoteDevice.DeviceType = proto == .rdp ? .windows : .mac
                 var sshSettings: SSHConnectionSettings? = nil
@@ -124,7 +132,11 @@ public struct ConnectionLink {
         var device = saved
         if let username {
             device.username = username.isEmpty ? nil : username
-            device.authMethod = username.isEmpty ? .vncPassword : .macAccount
+            if device.remoteProtocol == .rdp {
+                device.authMethod = .windowsCredentials
+            } else {
+                device.authMethod = username.isEmpty ? .vncPassword : .macAccount
+            }
         }
         // A changed account cannot silently receive a password stored for another account.
         let credential = password ?? (username == nil || username == saved.username ? passwordForDevice(saved) : nil)

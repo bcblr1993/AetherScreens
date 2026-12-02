@@ -53,6 +53,7 @@ public struct DeviceListView: View {
     @State private var pendingDeletion: RemoteDevice?
     @State private var showingLogs = false
     @State private var showingConnectionHistory = false
+    @State private var showingBulkTagSheet = false
     @State private var historyFilterDevice: RemoteDevice?
     @State private var pendingConnectionLinks: [ConnectionLink.Resolved] = []
     @State private var exportingLibrary = false
@@ -98,6 +99,9 @@ public struct DeviceListView: View {
         .sheet(isPresented: $showingConnectionHistory, onDismiss: { historyFilterDevice = nil }) {
             ConnectionHistorySheet(filterDevice: historyFilterDevice)
         }
+        .sheet(isPresented: $showingBulkTagSheet) {
+            BulkTagSheet(viewModel: viewModel)
+        }
         #else
         NavigationStack {
             mainGridView
@@ -137,6 +141,9 @@ public struct DeviceListView: View {
                 }
                 .sheet(isPresented: $showingConnectionHistory, onDismiss: { historyFilterDevice = nil }) {
                     ConnectionHistorySheet(filterDevice: historyFilterDevice)
+                }
+                .sheet(isPresented: $showingBulkTagSheet) {
+                    BulkTagSheet(viewModel: viewModel)
                 }
         }
         #endif
@@ -569,6 +576,14 @@ public struct DeviceListView: View {
                             Text(AppLocalization.string(filter.rawValue)).tag(filter)
                         }
                     }
+                    if !viewModel.devices.isEmpty {
+                        Divider()
+                        Button {
+                            showingBulkTagSheet = true
+                        } label: {
+                            Label(AppLocalization.string("Bulk Tag Computers…"), systemImage: "tag")
+                        }
+                    }
                     if !viewModel.wakeableDevices().isEmpty {
                         Divider()
                         Button {
@@ -939,7 +954,7 @@ public struct DeviceListView: View {
 
     private func presentSession(_ session: SessionViewModel, reuseExisting: Bool = true) {
         #if os(macOS)
-        SessionWindowManager.shared.open(session)
+        SessionWindowManager.shared.open(session, reuseExisting: reuseExisting)
         #else
         let id = sessionRegistry.register(session, reuseExisting: reuseExisting)
         activeSessionVM = sessionRegistry.activate(id)

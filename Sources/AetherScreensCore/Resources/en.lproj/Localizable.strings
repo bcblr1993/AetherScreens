@@ -843,6 +843,18 @@
 "Reset Filters" = "Reset Filters";
 "Send" = "Send";
 "Edit" = "Edit";
+"Tag" = "Tag";
+"Tag Name (e.g. Prod, Lab)" = "Tag Name (e.g. Prod, Lab)";
+"Computers" = "Computers";
+"Select All" = "Select All";
+"Clear Selection" = "Clear Selection";
+"Assign Tag" = "Assign Tag";
+"Remove Tag" = "Remove Tag";
+"Bulk Tag Computers" = "Bulk Tag Computers";
+"Bulk Tag Computers…" = "Bulk Tag Computers…";
+"Updated tags on %d computer(s)" = "Updated tags on %d computer(s)";
+"Authenticating with Windows..." = "Authenticating with Windows...";
+"Initializing RDP session..." = "Initializing RDP session...";
 
 
 

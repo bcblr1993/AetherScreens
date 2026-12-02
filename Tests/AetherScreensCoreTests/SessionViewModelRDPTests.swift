@@ -501,6 +501,45 @@ final class SessionViewModelRDPTests: XCTestCase {
         XCTAssertTrue(session.fileUploadNotice?.contains("dropped.png") == true)
         XCTAssertNotNil(rdpClient.lastPointerPosition)
     }
+
+    @MainActor
+    func testSessionViewModelForwardsSharedDirectorySSHAndMetricsToRDPClient() async throws {
+        let ssh = try XCTUnwrap(SSHConnectionSettings(
+            server: try XCTUnwrap(SSHServerAddress(host: "bastion.example.com", port: 22)),
+            username: "jump",
+            authentication: .password
+        ))
+        let device = RemoteDevice(
+            name: "Win Share SSH",
+            host: "192.0.2.50",
+            port: 3389,
+            deviceType: .windows,
+            remoteProtocol: .rdp,
+            authMethod: .windowsCredentials,
+            username: "winuser",
+            ssh: ssh,
+            sharedDirectoryPath: "/tmp/aether-share",
+            sharedDirectoryReadOnly: true
+        )
+        let session = SessionViewModel(device: device, password: "123", isTemporary: true)
+        defer { session.endSession() }
+
+        let rdpClient = try XCTUnwrap(session.rdpClient)
+        XCTAssertEqual(rdpClient.sharedDirectoryPath, "/tmp/aether-share")
+        XCTAssertTrue(rdpClient.sharedDirectoryReadOnly)
+        XCTAssertTrue(rdpClient.requiresLoopbackForwarding)
+
+        rdpClient.simulateStateForTesting(.connected)
+        try await Task.sleep(nanoseconds: 30_000_000)
+        XCTAssertEqual(session.sessionState, .connected)
+
+        rdpClient.onBytesReceived?(4096)
+        rdpClient.onTransportRTT?(18.5)
+        try await Task.sleep(nanoseconds: 30_000_000)
+
+        XCTAssertTrue(session.metrics.hasLatencyMeasurements)
+        XCTAssertEqual(session.metrics.latencyMs, 18.5, accuracy: 0.01)
+    }
 }
 
 

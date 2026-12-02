@@ -24,7 +24,7 @@ struct AetherScreensMainApp: App {
     @ObservedObject private var sessionRegistry = SessionRegistry.shared
     #endif
     var body: some Scene {
-        WindowGroup {
+        WindowGroup("AetherScreens", id: "library") {
             DeviceListView()
                 .tint(.blue)
                 #if os(macOS)
@@ -55,11 +55,14 @@ struct AetherScreensMainApp: App {
 #if os(macOS)
 @MainActor
 private struct MenuBarQuickConnectView: View {
+    @Environment(\.openWindow) private var openWindow
     @ObservedObject private var sessionRegistry = SessionRegistry.shared
     @ObservedObject private var appLockService = AppLockService.shared
+    @State private var storeRevision = 0
 
     private var savedDevices: [RemoteDevice] {
-        DeviceStore.shared.devices.sorted { lhs, rhs in
+        _ = storeRevision
+        return DeviceStore.shared.devices.sorted { lhs, rhs in
             if lhs.isFavorite != rhs.isFavorite { return lhs.isFavorite && !rhs.isFavorite }
             return (lhs.lastConnected ?? .distantPast) > (rhs.lastConnected ?? .distantPast)
         }
@@ -107,11 +110,19 @@ private struct MenuBarQuickConnectView: View {
         Divider()
         Button(AppLocalization.string("Show AetherScreens Library")) {
             NSApplication.shared.activate(ignoringOtherApps: true)
-            if let window = NSApplication.shared.windows.first {
+            if let window = NSApplication.shared.windows.first(where: {
+                $0.canBecomeMain && !SessionWindowManager.shared.isManagedWindow($0)
+            }) {
+                if window.isMiniaturized { window.deminiaturize(nil) }
                 window.makeKeyAndOrderFront(nil)
+            } else {
+                openWindow(id: "library")
             }
         }
         .keyboardShortcut("0", modifiers: [.command])
+        .onReceive(NotificationCenter.default.publisher(for: DeviceStore.didChangeNotification, object: DeviceStore.shared)) { _ in
+            storeRevision &+= 1
+        }
     }
 }
 #endif
