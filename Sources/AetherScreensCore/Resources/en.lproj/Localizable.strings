@@ -897,9 +897,59 @@
 "Testing…" = "Testing…";
 "Unreachable" = "Unreachable";
 "Width × Height" = "Width × Height";
-
-
-
-
-
-
+"Light" = "Light";
+"Dark" = "Dark";
+"Pure Monochrome" = "Pure Monochrome";
+"Cashmere Sand" = "Cashmere Sand";
+"Velvet Bordeaux" = "Velvet Bordeaux";
+"Nordic Fjord" = "Nordic Fjord";
+"Smoked Iris" = "Smoked Iris";
+"Amber Dusk" = "Amber Dusk";
+"Champagne Slate" = "Champagne Slate";
+"Venetian Clay" = "Venetian Clay";
+"Silver Noir" = "Silver Noir";
+"Obsidian Pine" = "Obsidian Pine";
+"Kyoto Matcha" = "Kyoto Matcha";
+"Obsidian Phase" = "Obsidian Phase";
+"Chromatic Phase" = "Chromatic Phase";
+"Silk Light Phase" = "Silk Light Phase";
+"Window Appearance" = "Window Appearance";
+"Syncs across all windows, sheets, and floating controls." = "Syncs across all windows, sheets, and floating controls.";
+"Color Study Spectrum" = "Color Study Spectrum";
+"Living Motion: On" = "Living Motion: On";
+"Living Motion: Static" = "Living Motion: Static";
+"Zero tint · Native clarity" = "Zero tint · Native clarity";
+"Classic gallery white & obsidian dark with zero background tint" = "Classic gallery white & obsidian dark with zero background tint";
+"Appearance & Themes" = "Appearance & Themes";
+"Appearance & Themes…" = "Appearance & Themes…";
+"Restore Pure Default" = "Restore Pure Default";
+"Session & Language" = "Session & Language";
+"iCloud & Tailscale" = "iCloud & Tailscale";
+"SSH Keys & Security" = "SSH Keys & Security";
+"View" = "View";
+"Filter Tags" = "Filter Tags";
+"No tags yet" = "No tags yet";
+"No matching tags" = "No matching tags";
+"Default" = "Default";
+"Search computers or IP" = "Search computers or IP";
+"Automatically discovered Macs on your local network" = "Automatically discovered Macs on your local network";
+"No nearby Macs discovered yet" = "No nearby Macs discovered yet";
+"Turn on Screen Sharing in macOS System Settings > General > Sharing on target Macs." = "Turn on Screen Sharing in macOS System Settings > General > Sharing on target Macs.";
+"Enter an IP or hostname to add a remote machine in seconds." = "Enter an IP or hostname to add a remote machine in seconds.";
+"Enter an IP or hostname; advanced tunnel and display options are tucked below." = "Enter an IP or hostname; advanced tunnel and display options are tucked below.";
+"Windows (RDP)" = "Windows (RDP)";
+"macOS / Linux (VNC)" = "macOS / Linux (VNC)";
+"Host IP or Domain" = "Host IP or Domain";
+"Display Name (Optional)" = "Display Name (Optional)";
+"Defaults to IP if blank" = "Defaults to IP if blank";
+"Tag Group (Optional)" = "Tag Group (Optional)";
+"e.g. Work, Lab" = "e.g. Work, Lab";
+"Username (Optional)" = "Username (Optional)";
+"Ask on connect if blank" = "Ask on connect if blank";
+"Password (Optional)" = "Password (Optional)";
+"Stored in Keychain" = "Stored in Keychain";
+"Advanced Options (SSH Tunnel, Resolution, Audio, WOL)" = "Advanced Options (SSH Tunnel, Resolution, Audio, WOL)";
+"Type an IP like 10.8.5.251:3389 to connect directly." = "Type an IP like 10.8.5.251:3389 to connect directly.";
+"Select" = "Select";
+"Bonjour" = "Bonjour";
+"Recent Connections" = "Recent Connections";

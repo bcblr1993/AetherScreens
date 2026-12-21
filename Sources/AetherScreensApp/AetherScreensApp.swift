@@ -27,7 +27,7 @@ struct AetherScreensMainApp: App {
     var body: some Scene {
         WindowGroup("AetherScreens", id: "library") {
             DeviceListView()
-                .tint(.blue)
+                .aetherThemeRoot()
                 #if os(macOS)
                 .frame(minWidth: 800, minHeight: 520)
                 // Deliver connection links and Shortcuts to the open library instead of a new window.

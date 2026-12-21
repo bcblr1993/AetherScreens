@@ -897,9 +897,59 @@
 "Testing…" = "正在测试…";
 "Unreachable" = "无法连通";
 "Width × Height" = "宽 × 高";
-
-
-
-
-
-
+"Light" = "浅色";
+"Dark" = "深色";
+"Pure Monochrome" = "纯净默认";
+"Cashmere Sand" = "羊绒暖沙";
+"Velvet Bordeaux" = "丝绒波尔多";
+"Nordic Fjord" = "北欧峡湾";
+"Smoked Iris" = "烟熏鸢尾";
+"Amber Dusk" = "琥珀暮光";
+"Champagne Slate" = "香槟岩灰";
+"Venetian Clay" = "威尼斯陶土";
+"Silver Noir" = "曜黑银雾";
+"Obsidian Pine" = "黑曜松针";
+"Kyoto Matcha" = "京都抹茶";
+"Obsidian Phase" = "深邃曜石态";
+"Chromatic Phase" = "核心色韵态";
+"Silk Light Phase" = "柔雾丝光态";
+"Window Appearance" = "窗口明暗外观";
+"Syncs across all windows, sheets, and floating controls." = "同步作用于主窗口、所有弹窗及远程悬浮控制岛。";
+"Color Study Spectrum" = "色彩研究光谱";
+"Living Motion: On" = "流光呼吸：开启";
+"Living Motion: Static" = "流光呼吸：静态";
+"Zero tint · Native clarity" = "零色彩偏染 · 原生纯粹";
+"Classic gallery white & obsidian dark with zero background tint" = "经典苹果画廊白与 Jump 曜石黑，零背景偏染";
+"Appearance & Themes" = "外观与动态主题";
+"Appearance & Themes…" = "外观与动态主题…";
+"Restore Pure Default" = "恢复纯净默认";
+"Session & Language" = "会话与语言";
+"iCloud & Tailscale" = "iCloud 与 Tailscale";
+"SSH Keys & Security" = "SSH 密钥与安全锁";
+"View" = "视图";
+"Filter Tags" = "筛选标签";
+"No tags yet" = "暂无标签分组";
+"No matching tags" = "无匹配标签";
+"Default" = "默认";
+"Search computers or IP" = "搜索名称或 IP";
+"Automatically discovered Macs on your local network" = "局域网自动发现的设备（不再占用主界面，点击即可保存至机器库）";
+"No nearby Macs discovered yet" = "暂未发现局域网内的 Mac";
+"Turn on Screen Sharing in macOS System Settings > General > Sharing on target Macs." = "请在目标 Mac 的「系统设置 > 通用 > 共享」中开启屏幕共享。";
+"Enter an IP or hostname to add a remote machine in seconds." = "仅需填写 IP 或主机名，几秒即可手动添加远程机器。";
+"Enter an IP or hostname; advanced tunnel and display options are tucked below." = "填入 IP 地址即可保存；SSH 跳板与显示等高级参数已自动折叠。";
+"Windows (RDP)" = "Windows 远程桌面 (RDP)";
+"macOS / Linux (VNC)" = "macOS / Linux (VNC)";
+"Host IP or Domain" = "主机 IP 或域名";
+"Display Name (Optional)" = "显示名称（选填）";
+"Defaults to IP if blank" = "留空默认直接显示 IP";
+"Tag Group (Optional)" = "标签分组（选填）";
+"e.g. Work, Lab" = "如：公司机器";
+"Username (Optional)" = "用户名（选填）";
+"Ask on connect if blank" = "连接时询问也可";
+"Password (Optional)" = "密码（选填）";
+"Stored in Keychain" = "安全存入钥匙串";
+"Advanced Options (SSH Tunnel, Resolution, Audio, WOL)" = "高级选项（SSH 跳板隧道、分辨率、音频、网络唤醒）";
+"Type an IP like 10.8.5.251:3389 to connect directly." = "可直接输入如 10.8.5.251:3389 回车临时直连。";
+"Select" = "选择";
+"Bonjour" = "Bonjour 发现";
+"Recent Connections" = "最近连接";

@@ -5,7 +5,7 @@ public struct AetherScreensApp: App {
     public var body: some Scene {
         WindowGroup {
             DeviceListView()
-                .tint(.blue)
+                .aetherThemeRoot()
         }
     }
 }

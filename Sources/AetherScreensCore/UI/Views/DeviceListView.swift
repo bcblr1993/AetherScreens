@@ -1,9 +1,11 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Sidebar navigation category for macOS and iPadOS
+/// Sidebar navigation category for macOS and iPadOS.
+/// Retains all cases for full backward compatibility while `sidebarPrimaryCategories` drives the streamlined Jump Desktop sidebar.
 public enum DeviceCategory: String, CaseIterable, Identifiable, Sendable {
     case all = "All Computers"
+    case recent = "Recent"
     case favorites = "Favorites"
     case nearby = "Nearby (Bonjour)"
     case tailscale = "Tailscale Nodes"
@@ -13,9 +15,15 @@ public enum DeviceCategory: String, CaseIterable, Identifiable, Sendable {
 
     public var id: String { rawValue }
 
+    /// Streamlined 3-item primary navigation matching the Jump Desktop minimalist sidebar.
+    public static var sidebarPrimaryCategories: [DeviceCategory] {
+        [.all, .recent, .nearby]
+    }
+
     public var icon: String {
         switch self {
         case .all: return "display.2"
+        case .recent: return "clock"
         case .favorites: return "star.fill"
         case .nearby: return "dot.radiowaves.left.and.right"
         case .tailscale: return "point.3.connected.trianglepath.dotted"
@@ -25,10 +33,20 @@ public enum DeviceCategory: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    /// Whether a saved computer belongs to this category. Nearby Macs are discovered, never saved.
+    public var sidebarTitleKey: String {
+        switch self {
+        case .all: return "All Computers"
+        case .recent: return "Recent Connections"
+        case .nearby: return "Bonjour"
+        default: return rawValue
+        }
+    }
+
+    /// Whether a saved computer belongs to this category. Nearby Macs are discovered via Bonjour, never auto-saved.
     public func matches(_ device: RemoteDevice) -> Bool {
         switch self {
         case .all: return true
+        case .recent: return device.lastConnected != nil
         case .favorites: return device.isFavorite
         case .nearby: return false
         case .tailscale: return device.isTailscaleNode
@@ -39,15 +57,20 @@ public enum DeviceCategory: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
-/// Main dashboard displaying remote machines, Bonjour nearby discovery, Tailscale sync, and quick connect.
-/// Fully optimized for both iOS (iPhone & iPad) and macOS (Apple Silicon Mac).
+/// Main dashboard displaying saved remote machines in a distraction-free Jump Desktop layout,
+/// backed by the 11-theme "Living Light in a Line" dynamic optical engine.
 public struct DeviceListView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var systemColorScheme
+    @ObservedObject private var themeController: AetherThemeController
     @ObservedObject private var languageSettings = AppLanguageSettings.shared
     @ObservedObject private var appLockService = AppLockService.shared
     @ObservedObject private var sessionPrefs = AppSessionPreferences.shared
-    @StateObject private var viewModel = DeviceListViewModel()
+    @StateObject private var viewModel: DeviceListViewModel
+
     @State private var selectedCategory: DeviceCategory = .all
+    @State private var selectedDeviceID: UUID?
+    @State private var sidebarTagFilter: String = ""
     @State private var showingAddSheet = false
     @State private var showingQuickConnectSheet = false
     @State private var showingQuickSwitcher = false
@@ -57,6 +80,7 @@ public struct DeviceListView: View {
     @State private var hasAutoProbed = false
     @State private var pendingQuickSession: SessionViewModel?
     @State private var showingSettingsSheet = false
+    @State private var initialSettingsTab: SettingsTab = .appearance
     @State private var activeSessionVM: SessionViewModel?
     @State private var editingDevice: RemoteDevice?
     @State private var pendingDeletion: RemoteDevice?
@@ -70,123 +94,162 @@ public struct DeviceListView: View {
     @State private var libraryArchiveDocument: DeviceLibraryDocument?
     @AppStorage("aetherscreens.library.layoutMode") private var layoutModeRaw: String = "grid"
     @ObservedObject private var sessionRegistry = SessionRegistry.shared
+    @Namespace private var sidebarSelectionNamespace
+    @Namespace private var layoutToggleNamespace
 
     private var isListLayout: Bool { layoutModeRaw == "list" }
 
+    private var tokens: AetherThemeTokens {
+        themeController.snapshot.tokens(for: systemColorScheme)
+    }
+
     private let columns = [
-        GridItem(.adaptive(minimum: 230, maximum: 320), spacing: 16)
+        GridItem(.adaptive(minimum: 185, maximum: 240), spacing: 16)
     ]
 
-    public init() {}
+    #if os(macOS)
+    static let showsHorizontalScroller = true
+    #else
+    static let showsHorizontalScroller = false
+    #endif
+
+    public init() {
+        self.themeController = .shared
+        _viewModel = StateObject(wrappedValue: DeviceListViewModel())
+    }
+
+    @MainActor
+    public init(viewModel: DeviceListViewModel, themeController: AetherThemeController? = nil) {
+        self.themeController = themeController ?? .shared
+        _viewModel = StateObject(wrappedValue: viewModel)
+    }
 
     public var body: some View {
         Group {
-        #if os(macOS)
-        NavigationSplitView {
-            sidebarContent
-                .navigationSplitViewColumnWidth(min: 200, ideal: 230, max: 280)
-        } detail: {
-            mainGridView
-                .navigationTitle(AppLocalization.string(selectedCategory.rawValue))
-        }
-        .onChange(of: sessionRegistry.sessions.count) { _, _ in viewModel.reload() }
-        .sheet(item: $editingDevice, onDismiss: openPendingConnectionLink) { dev in
-            EditDeviceSheet(device: dev, viewModel: viewModel)
-        }
-        .sheet(isPresented: $showingLogs, onDismiss: openPendingConnectionLink) {
-            DiagnosticLogView()
-        }
-        .sheet(isPresented: $showingAddSheet, onDismiss: openPendingConnectionLink) {
-            AddDeviceSheet(viewModel: viewModel)
-        }
-        .sheet(isPresented: $showingQuickConnectSheet, onDismiss: openPendingQuickSession) {
-            quickConnectSheet
-        }
-        .sheet(isPresented: $showingSettingsSheet, onDismiss: openPendingConnectionLink) {
-            TailscaleSettingsSheet(viewModel: viewModel)
-        }
-        .sheet(isPresented: $showingConnectionHistory, onDismiss: { historyFilterDevice = nil }) {
-            ConnectionHistorySheet(filterDevice: historyFilterDevice)
-        }
-        .sheet(isPresented: $showingBulkTagSheet) {
-            BulkTagSheet(viewModel: viewModel)
-        }
-        .sheet(isPresented: $showingQuickSwitcher) {
-            QuickSwitcherView(
-                viewModel: viewModel,
-                onFocusSession: { id in SessionWindowManager.shared.focus(id) },
-                onConnectDevice: { device, observeOnly in openSession(for: device, observeOnly: observeOnly) },
-                onConnectNearby: { mac in viewModel.addDiscoveredMac(mac) },
-                onQuickAddressConnect: { host, port, proto in
-                    quickConnectDraftHost = host
-                    quickConnectDraftPort = port
-                    quickConnectDraftProtocol = proto
-                    showingQuickConnectSheet = true
-                }
-            )
-        }
-        #else
-        NavigationStack {
-            mainGridView
-                .navigationTitle(AppLocalization.string("AetherScreens"))
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .principal) {
-                        Text("AetherScreens")
-                            .font(.headline)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.75)
-                            .accessibilityIdentifier("library-title")
+            #if os(macOS)
+            NavigationSplitView {
+                sidebarContent
+                    .navigationSplitViewColumnWidth(min: 196, ideal: 216, max: 260)
+            } detail: {
+                mainGridView
+                    .navigationTitle(currentContextTitle)
+            }
+            .onChange(of: sessionRegistry.sessions.count) { _, _ in viewModel.reload() }
+            .sheet(item: $editingDevice, onDismiss: openPendingConnectionLink) { dev in
+                EditDeviceSheet(device: dev, viewModel: viewModel)
+                    .aetherThemeRoot(controller: themeController)
+            }
+            .sheet(isPresented: $showingLogs, onDismiss: openPendingConnectionLink) {
+                DiagnosticLogView()
+                    .aetherThemeRoot(controller: themeController)
+            }
+            .sheet(isPresented: $showingAddSheet, onDismiss: openPendingConnectionLink) {
+                AddDeviceSheet(viewModel: viewModel)
+                    .aetherThemeRoot(controller: themeController)
+            }
+            .sheet(isPresented: $showingQuickConnectSheet, onDismiss: openPendingQuickSession) {
+                quickConnectSheet
+                    .aetherThemeRoot(controller: themeController)
+            }
+            .sheet(isPresented: $showingSettingsSheet, onDismiss: openPendingConnectionLink) {
+                TailscaleSettingsSheet(viewModel: viewModel, initialTab: initialSettingsTab)
+                    .aetherThemeRoot(controller: themeController)
+            }
+            .sheet(isPresented: $showingConnectionHistory, onDismiss: { historyFilterDevice = nil }) {
+                ConnectionHistorySheet(filterDevice: historyFilterDevice)
+                    .aetherThemeRoot(controller: themeController)
+            }
+            .sheet(isPresented: $showingBulkTagSheet) {
+                BulkTagSheet(viewModel: viewModel)
+                    .aetherThemeRoot(controller: themeController)
+            }
+            .sheet(isPresented: $showingQuickSwitcher) {
+                QuickSwitcherView(
+                    viewModel: viewModel,
+                    onFocusSession: { id in SessionWindowManager.shared.focus(id) },
+                    onConnectDevice: { device, observeOnly in openSession(for: device, observeOnly: observeOnly) },
+                    onConnectNearby: { mac in viewModel.addDiscoveredMac(mac) },
+                    onQuickAddressConnect: { host, port, proto in
+                        quickConnectDraftHost = host
+                        quickConnectDraftPort = port
+                        quickConnectDraftProtocol = proto
+                        showingQuickConnectSheet = true
                     }
-                }
-                .fullScreenCover(item: $activeSessionVM, onDismiss: { viewModel.reload(); openPendingConnectionLink() }) { sessionVM in
-                    RemoteDesktopView(viewModel: sessionVM, managesSessionLifecycle: false,
-                                      onDisconnect: { closeMobileSession(sessionVM) },
-                                      onReturnToLibrary: {
-                                          sessionRegistry.returnToLibrary()
-                                          activeSessionVM = nil
-                                      })
-                }
-                .sheet(item: $editingDevice, onDismiss: openPendingConnectionLink) { dev in
-                    EditDeviceSheet(device: dev, viewModel: viewModel)
-                }
-                .sheet(isPresented: $showingLogs, onDismiss: openPendingConnectionLink) {
-                    DiagnosticLogView()
-                }
-                .sheet(isPresented: $showingAddSheet, onDismiss: openPendingConnectionLink) {
-                    AddDeviceSheet(viewModel: viewModel)
-                }
-                .sheet(isPresented: $showingQuickConnectSheet, onDismiss: openPendingQuickSession) {
-                    quickConnectSheet
-                }
-                .sheet(isPresented: $showingSettingsSheet, onDismiss: openPendingConnectionLink) {
-                    TailscaleSettingsSheet(viewModel: viewModel)
-                }
-                .sheet(isPresented: $showingConnectionHistory, onDismiss: { historyFilterDevice = nil }) {
-                    ConnectionHistorySheet(filterDevice: historyFilterDevice)
-                }
-                .sheet(isPresented: $showingBulkTagSheet) {
-                    BulkTagSheet(viewModel: viewModel)
-                }
-                .sheet(isPresented: $showingQuickSwitcher) {
-                    QuickSwitcherView(
-                        viewModel: viewModel,
-                        onFocusSession: { id in
-                            activeSessionVM = sessionRegistry.activate(id)
-                        },
-                        onConnectDevice: { device, observeOnly in openSession(for: device, observeOnly: observeOnly) },
-                        onConnectNearby: { mac in viewModel.addDiscoveredMac(mac) },
-                        onQuickAddressConnect: { host, port, proto in
-                            quickConnectDraftHost = host
-                            quickConnectDraftPort = port
-                            quickConnectDraftProtocol = proto
-                            showingQuickConnectSheet = true
+                )
+                .aetherThemeRoot(controller: themeController)
+            }
+            #else
+            NavigationStack {
+                mainGridView
+                    .navigationTitle(AppLocalization.string("AetherScreens"))
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .principal) {
+                            Text("AetherScreens")
+                                .font(.headline)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.75)
+                                .accessibilityIdentifier("library-title")
                         }
-                    )
-                }
+                    }
+                    .fullScreenCover(item: $activeSessionVM, onDismiss: { viewModel.reload(); openPendingConnectionLink() }) { sessionVM in
+                        RemoteDesktopView(viewModel: sessionVM, managesSessionLifecycle: false,
+                                          onDisconnect: { closeMobileSession(sessionVM) },
+                                          onReturnToLibrary: {
+                                              sessionRegistry.returnToLibrary()
+                                              activeSessionVM = nil
+                                          })
+                        .aetherThemeRoot(controller: themeController)
+                    }
+                    .sheet(item: $editingDevice, onDismiss: openPendingConnectionLink) { dev in
+                        EditDeviceSheet(device: dev, viewModel: viewModel)
+                            .aetherThemeRoot(controller: themeController)
+                    }
+                    .sheet(isPresented: $showingLogs, onDismiss: openPendingConnectionLink) {
+                        DiagnosticLogView()
+                            .aetherThemeRoot(controller: themeController)
+                    }
+                    .sheet(isPresented: $showingAddSheet, onDismiss: openPendingConnectionLink) {
+                        AddDeviceSheet(viewModel: viewModel)
+                            .aetherThemeRoot(controller: themeController)
+                    }
+                    .sheet(isPresented: $showingQuickConnectSheet, onDismiss: openPendingQuickSession) {
+                        quickConnectSheet
+                            .aetherThemeRoot(controller: themeController)
+                    }
+                    .sheet(isPresented: $showingSettingsSheet, onDismiss: openPendingConnectionLink) {
+                        TailscaleSettingsSheet(viewModel: viewModel, initialTab: initialSettingsTab)
+                            .aetherThemeRoot(controller: themeController)
+                    }
+                    .sheet(isPresented: $showingConnectionHistory, onDismiss: { historyFilterDevice = nil }) {
+                        ConnectionHistorySheet(filterDevice: historyFilterDevice)
+                            .aetherThemeRoot(controller: themeController)
+                    }
+                    .sheet(isPresented: $showingBulkTagSheet) {
+                        BulkTagSheet(viewModel: viewModel)
+                            .aetherThemeRoot(controller: themeController)
+                    }
+                    .sheet(isPresented: $showingQuickSwitcher) {
+                        QuickSwitcherView(
+                            viewModel: viewModel,
+                            onFocusSession: { id in
+                                activeSessionVM = sessionRegistry.activate(id)
+                            },
+                            onConnectDevice: { device, observeOnly in openSession(for: device, observeOnly: observeOnly) },
+                            onConnectNearby: { mac in viewModel.addDiscoveredMac(mac) },
+                            onQuickAddressConnect: { host, port, proto in
+                                quickConnectDraftHost = host
+                                quickConnectDraftPort = port
+                                quickConnectDraftProtocol = proto
+                                showingQuickConnectSheet = true
+                            }
+                        )
+                        .aetherThemeRoot(controller: themeController)
+                    }
+            }
+            #endif
         }
-        #endif
-        }
+        .aetherThemeRoot(controller: themeController)
         .allowsHitTesting(!appLockService.blocksAccess)
         .accessibilityHidden(appLockService.blocksAccess)
         .environment(\.locale, languageSettings.locale)
@@ -215,6 +278,7 @@ public struct DeviceListView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: .aetherOpenSettings)) { _ in
             guard !appLockService.blocksAccess else { return }
+            initialSettingsTab = .appearance
             showingSettingsSheet = true
         }
         .onReceive(NotificationCenter.default.publisher(for: .aetherSetGridView)) { _ in
@@ -242,7 +306,6 @@ public struct DeviceListView: View {
             }
         }
         .onChange(of: appLockService.blocksAccess) { _, locked in
-            // Links and Shortcuts received while locked wait here until the user unlocks.
             if !locked { openPendingConnectionLink() }
         }
         .overlay {
@@ -254,236 +317,445 @@ public struct DeviceListView: View {
         }
     }
 
-    // MARK: - Sidebar (macOS)
+    private var currentContextTitle: String {
+        if let tag = viewModel.selectedTag {
+            return tag
+        }
+        return AppLocalization.string(selectedCategory.sidebarTitleKey)
+    }
+
+    // MARK: - Streamlined Jump Desktop Sidebar (VIEW + TAGS + Bottom Footer)
 
     #if os(macOS)
+    private var filteredSidebarTags: [String] {
+        let q = sidebarTagFilter.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return viewModel.allTags }
+        return viewModel.allTags.filter { $0.localizedCaseInsensitiveContains(q) }
+    }
+
     private var sidebarContent: some View {
-        List(selection: $selectedCategory) {
-            if !sessionRegistry.sessions.isEmpty {
-                Section(AppLocalization.string("Open Sessions")) {
-                    ForEach(sessionRegistry.sessions) { entry in
-                        Button {
-                            SessionWindowManager.shared.focus(entry.id)
-                        } label: {
-                            HStack(spacing: 8) {
-                                Circle()
-                                    .fill(entry.viewModel.sessionState == .connected ? Color.green : Color.orange)
-                                    .frame(width: 7, height: 7)
-                                Text(entry.title)
-                                    .lineLimit(1)
-                                Spacer()
-                                if entry.viewModel.isObserveOnly {
-                                    Image(systemName: "eye")
-                                        .font(.caption2)
-                                        .foregroundStyle(.orange)
+        VStack(spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    // Active Sessions quick focus (only when at least 1 session is running)
+                    if !sessionRegistry.sessions.isEmpty {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(AppLocalization.string("Open Sessions").uppercased())
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .tracking(0.8)
+                                .foregroundStyle(tokens.inkMutedColor)
+                                .padding(.horizontal, 10)
+
+                            ForEach(sessionRegistry.sessions) { entry in
+                                Button {
+                                    SessionWindowManager.shared.focus(entry.id)
+                                } label: {
+                                    HStack(spacing: 8) {
+                                        Circle()
+                                            .fill(entry.viewModel.sessionState == .connected ? Color(red: 0.19, green: 0.82, blue: 0.35) : Color.orange)
+                                            .frame(width: 7, height: 7)
+                                        Text(entry.title)
+                                            .font(.system(size: 12.5, weight: .medium))
+                                            .foregroundStyle(tokens.inkPrimaryColor)
+                                            .lineLimit(1)
+                                        Spacer()
+                                        if entry.viewModel.isObserveOnly {
+                                            Image(systemName: "eye")
+                                                .font(.system(size: 11))
+                                                .foregroundStyle(.orange)
+                                        }
+                                    }
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 6)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .contextMenu {
+                                    Button(AppLocalization.string("Focus")) {
+                                        SessionWindowManager.shared.focus(entry.id)
+                                    }
+                                    Button(AppLocalization.string("Disconnect"), role: .destructive) {
+                                        SessionWindowManager.shared.close(entry.id)
+                                    }
                                 }
                             }
                         }
-                        .buttonStyle(.plain)
-                        .contextMenu {
-                            Button(AppLocalization.string("Focus")) {
-                                SessionWindowManager.shared.focus(entry.id)
+                    }
+
+                    // 1. VIEW Section (All Computers / Recent / Bonjour)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(AppLocalization.string("View").uppercased())
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .tracking(0.8)
+                            .foregroundStyle(tokens.inkMutedColor)
+                            .padding(.horizontal, 10)
+
+                        ForEach(DeviceCategory.sidebarPrimaryCategories) { category in
+                            let isSelected = (viewModel.selectedTag == nil && selectedCategory == category)
+                            Button {
+                                withAnimation(libraryTransitionAnimation) {
+                                    viewModel.selectedTag = nil
+                                    selectedCategory = category
+                                }
+                            } label: {
+                                HStack(spacing: 8) {
+                                    Text(AppLocalization.string(category.sidebarTitleKey))
+                                        .font(.system(size: 12.5, weight: isSelected ? .semibold : .regular))
+                                        .foregroundStyle(isSelected ? tokens.inkPrimaryColor : tokens.inkMutedColor)
+                                        .lineLimit(1)
+                                    Spacer(minLength: 4)
+                                    let count = sidebarCount(for: category)
+                                    if count > 0 || category == .all {
+                                        Text("\(count)")
+                                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                                            .monospacedDigit()
+                                            .foregroundStyle(isSelected ? tokens.inkPrimaryColor : tokens.inkMutedColor)
+                                            .padding(.horizontal, 6.5)
+                                            .padding(.vertical, 1.5)
+                                            .background(
+                                                isSelected ? tokens.stageColor.opacity(0.75) : tokens.panelColor.opacity(0.55),
+                                                in: Capsule()
+                                            )
+                                    }
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6.5)
+                                .background {
+                                    if isSelected {
+                                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                            .fill(tokens.chipColor)
+                                            .overlay(
+                                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                                    .strokeBorder(tokens.chipBorderColor, lineWidth: 0.8)
+                                            )
+                                            .matchedGeometryEffect(id: "sidebarActivePill", in: sidebarSelectionNamespace)
+                                    }
+                                }
+                                .contentShape(Rectangle())
                             }
-                            Button(AppLocalization.string("Disconnect"), role: .destructive) {
-                                SessionWindowManager.shared.close(entry.id)
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("sidebar-\(category.rawValue)")
+                        }
+                    }
+
+                    // 2. TAGS Section (Folder-style grouping like Jump Desktop)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(AppLocalization.string("Tags").uppercased())
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .tracking(0.8)
+                            .foregroundStyle(tokens.inkMutedColor)
+                            .padding(.horizontal, 10)
+
+                        if filteredSidebarTags.isEmpty {
+                            Text(AppLocalization.string(viewModel.allTags.isEmpty ? "No tags yet" : "No matching tags"))
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(tokens.inkMutedColor.opacity(0.75))
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 4)
+                        } else {
+                            ForEach(filteredSidebarTags, id: \.self) { tag in
+                                let isSelected = (viewModel.selectedTag?.caseInsensitiveCompare(tag) == .orderedSame)
+                                Button {
+                                    withAnimation(libraryTransitionAnimation) {
+                                        if isSelected {
+                                            viewModel.selectedTag = nil
+                                        } else {
+                                            if selectedCategory == .nearby { selectedCategory = .all }
+                                            viewModel.selectedTag = tag
+                                        }
+                                    }
+                                } label: {
+                                    HStack(spacing: 8) {
+                                        Image(systemName: "folder.fill")
+                                            .font(.system(size: 12))
+                                            .foregroundStyle(isSelected ? tokens.ctaColor : tokens.inkMutedColor)
+                                        Text(tag)
+                                            .font(.system(size: 12.5, weight: isSelected ? .semibold : .regular))
+                                            .foregroundStyle(isSelected ? tokens.inkPrimaryColor : tokens.inkMutedColor)
+                                            .lineLimit(1)
+                                        Spacer(minLength: 4)
+                                        Text("\(viewModel.tagCounts[tag] ?? 0)")
+                                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                                            .monospacedDigit()
+                                            .foregroundStyle(isSelected ? tokens.inkPrimaryColor : tokens.inkMutedColor)
+                                            .padding(.horizontal, 6.5)
+                                            .padding(.vertical, 1.5)
+                                            .background(
+                                                isSelected ? tokens.stageColor.opacity(0.75) : tokens.panelColor.opacity(0.45),
+                                                in: Capsule()
+                                            )
+                                    }
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 6.5)
+                                    .background {
+                                        if isSelected {
+                                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                                .fill(tokens.chipColor)
+                                                .overlay(
+                                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                                        .strokeBorder(tokens.chipBorderColor, lineWidth: 0.8)
+                                                )
+                                                .matchedGeometryEffect(id: "sidebarActivePill", in: sidebarSelectionNamespace)
+                                        }
+                                    }
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .contextMenu {
+                                    if !viewModel.wakeableDevices(matchingTag: tag).isEmpty {
+                                        Button {
+                                            _ = viewModel.wakeAllDevices(matchingTag: tag)
+                                        } label: {
+                                            Label(AppLocalization.string("Wake All Wakeable Computers"), systemImage: "power")
+                                        }
+                                    }
+                                    Button {
+                                        showingBulkTagSheet = true
+                                    } label: {
+                                        Label(AppLocalization.string("Bulk Tag Computers…"), systemImage: "tag")
+                                    }
+                                }
                             }
                         }
                     }
                 }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 12)
             }
-            Section(AppLocalization.string("Library")) {
-                ForEach(DeviceCategory.allCases) { category in
-                    // Native sidebar badges keep every count in one style.
-                    Label(AppLocalization.string(category.rawValue), systemImage: category.icon)
-                        .badge(sidebarCount(for: category))
-                        .tag(category)
-                }
-            }
-            if !viewModel.allTags.isEmpty {
-                Section(AppLocalization.string("Tags")) {
-                    ForEach(viewModel.allTags, id: \.self) { tag in
-                        let isSelected = viewModel.selectedTag?.caseInsensitiveCompare(tag) == .orderedSame
-                        Button {
-                            withAnimation(libraryTransitionAnimation) {
-                                viewModel.selectedTag = isSelected ? nil : tag
-                            }
-                        } label: {
-                            HStack {
-                                Label(tag, systemImage: isSelected ? "tag.fill" : "tag")
-                                    .foregroundStyle(isSelected ? Color.accentColor : Color.primary)
-                                Spacer()
-                                Text("\(viewModel.tagCounts[tag] ?? 0)")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
+
+            // 3. Bottom Tag Filter & Quick Appearance Entry (Jump Desktop Style Footer)
+            VStack(spacing: 8) {
+                HStack(spacing: 6) {
+                    Button {
+                        if viewModel.devices.isEmpty {
+                            showingAddSheet = true
+                        } else {
+                            showingBulkTagSheet = true
                         }
-                        .buttonStyle(.plain)
+                    } label: {
+                        Image(systemName: "plus")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundStyle(tokens.inkPrimaryColor)
+                            .frame(width: 24, height: 24)
+                            .background(tokens.stageColor, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .strokeBorder(tokens.panelBorderColor, lineWidth: 0.75)
+                            )
                     }
+                    .buttonStyle(.plain)
+                    .help(AppLocalization.string("Bulk Tag Computers…"))
+
+                    HStack(spacing: 5) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(tokens.inkMutedColor)
+                        TextField(AppLocalization.string("Filter Tags"), text: $sidebarTagFilter)
+                            .textFieldStyle(.plain)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(tokens.inkPrimaryColor)
+                    }
+                    .padding(.horizontal, 8)
+                    .frame(height: 24)
+                    .background(tokens.stageColor, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .strokeBorder(tokens.panelBorderColor, lineWidth: 0.75)
+                    )
                 }
-            }
-        }
-        .listStyle(.sidebar)
-        .toolbar {
-            ToolbarItem(placement: .automatic) {
+
                 Button {
+                    initialSettingsTab = .appearance
                     showingSettingsSheet = true
                 } label: {
-                    Image(systemName: "gear")
+                    HStack(spacing: 6) {
+                        Image(systemName: "sparkles")
+                            .font(.system(size: 11))
+                            .foregroundStyle(tokens.ctaColor)
+                        Text(AppLocalization.string(themeController.selectedStudy.localizationKey))
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(tokens.inkMutedColor)
+                            .lineLimit(1)
+                        Spacer()
+                        Text(themeController.selectedStudy.isClassic ? AppLocalization.string("Default") : "\(tokens.percentageInt)%")
+                            .font(.system(size: 11, weight: .medium, design: .monospaced))
+                            .monospacedDigit()
+                            .foregroundStyle(tokens.inkMutedColor)
+                    }
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 4)
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("sidebar-appearance-button")
+            }
+            .padding(10)
+            .overlay(alignment: .top) {
+                Rectangle().fill(tokens.panelBorderColor).frame(height: 0.75)
             }
         }
+        .background(tokens.sidebarColor)
     }
     #endif
 
-    // MARK: - Main Grid View
+    // MARK: - Distraction-Free Main Canvas
 
     private var mainGridView: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                dashboardHeader
-                if !viewModel.allTags.isEmpty {
-                    tagFilterBar
-                }
-                // Error Notification Banner
-                if let err = viewModel.errorMessage {
-                    HStack {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .foregroundColor(.orange)
-                        Text(AppLocalization.message(err))
-                            .font(.system(size: 13))
-                            .foregroundColor(.secondary)
-                        Spacer()
-                        Button {
-                            viewModel.errorMessage = nil
-                        } label: {
-                            Image(systemName: "xmark")
-                                .font(.system(size: 11))
-                                .foregroundColor(.secondary)
-                                .frame(minWidth: 44, minHeight: 44)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(ControlPressStyle())
-                        .accessibilityLabel(AppLocalization.string("Dismiss"))
-                    }
-                    .padding(12)
-                    .background(Color.orange.opacity(0.1))
-                    .clipShape(RoundedRectangle(cornerRadius: 10))
-                    .padding(.horizontal)
-                }
+        ZStack {
+            // Dynamic Color Study stage + 7 fluted S-curve refractive glass backdrop
+            tokens.stageColor.ignoresSafeArea()
+            AetherLivingOpticsView(
+                tokens: tokens,
+                isHeroCard: false,
+                motionEnabled: themeController.livingMotionEnabled
+            )
+            .ignoresSafeArea()
 
-                // Success / Status Notice Banner
-                if let notice = viewModel.statusNotice {
-                    HStack {
-                        Image(systemName: "checkmark.circle.fill")
-                            .foregroundColor(.green)
-                        Text(AppLocalization.message(notice))
-                            .font(.system(size: 13))
-                            .foregroundColor(.primary)
-                        Spacer()
-                        Button {
-                            viewModel.statusNotice = nil
-                        } label: {
-                            Image(systemName: "xmark")
-                                .font(.system(size: 11))
-                                .foregroundColor(.secondary)
-                                .frame(minWidth: 44, minHeight: 44)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(ControlPressStyle())
-                        .accessibilityLabel(AppLocalization.string("Dismiss"))
-                    }
-                    .padding(12)
-                    .background(Color.green.opacity(0.12))
-                    .clipShape(RoundedRectangle(cornerRadius: 10))
-                    .padding(.horizontal)
-                }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    #if !os(macOS)
+                    mobileCategoryBar
+                    #endif
 
-                // Active Sessions Strip
-                if !sessionRegistry.sessions.isEmpty {
-                    activeSessionsStrip
-                }
-
-                // Discovered Nearby Macs (Bonjour) Section
-                if !viewModel.filteredNearbyMacs.isEmpty && (selectedCategory == .all || selectedCategory == .nearby) {
-                    nearbyBonjourSection
-                }
-
-                // Configured Saved Computers Grid
-                let devices = displayedDevices
-                if devices.isEmpty && !showsNearbyDevices {
-                    emptyStateView
-                } else if devices.isEmpty && selectedCategory == .all && viewModel.normalizedSearchQuery.isEmpty {
-                    // Nearby Macs replace the full empty state, so keep a pointer to adding a computer.
-                    savedComputersHint
-                } else if !devices.isEmpty {
-                    VStack(alignment: .leading, spacing: 12) {
-                        if !viewModel.filteredNearbyMacs.isEmpty {
-                            Text(AppLocalization.string("Your computers"))
-                                .font(.system(size: 15, weight: .semibold))
-                                .foregroundColor(.secondary)
-                                .padding(.horizontal, 20)
-                        }
-
-                        Group {
-                            if isListLayout {
-                                LazyVStack(spacing: 10) {
-                                    ForEach(devices) { device in
-                                        DeviceListRowView(
-                                            device: device,
-                                            latencyMs: viewModel.lastProbeLatencyMs[device.id],
-                                            isActiveSession: isDeviceLive(device),
-                                            onConnect: { openSession(for: device) },
-                                            onObserve: { openSession(for: device, observeOnly: true) },
-                                            onWake: (device.macAddress?.isEmpty == false) ? { viewModel.wakeDevice(device) } : nil,
-                                            onEdit: { editingDevice = device }
-                                        )
-                                        .transition(.opacity)
-                                        .contextMenu { deviceContextMenu(for: device) }
-                                    }
-                                }
-                            } else {
-                                LazyVGrid(columns: columns, spacing: 16) {
-                                    ForEach(devices) { device in
-                                        DeviceCardView(
-                                            device: device,
-                                            latencyMs: viewModel.lastProbeLatencyMs[device.id],
-                                            isActiveSession: isDeviceLive(device),
-                                            onConnect: { openSession(for: device) },
-                                            onObserve: { openSession(for: device, observeOnly: true) },
-                                            onEdit: { editingDevice = device },
-                                            onWake: { viewModel.wakeDevice(device) }
-                                        )
-                                        .transition(.opacity)
-                                        .contextMenu { deviceContextMenu(for: device) }
-                                    }
-                                }
+                    // Transient Error / Status Notices (only when present)
+                    if let err = viewModel.errorMessage {
+                        HStack(spacing: 10) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .foregroundStyle(.orange)
+                            Text(AppLocalization.message(err))
+                                .font(.system(size: 12.5))
+                                .foregroundStyle(tokens.inkPrimaryColor)
+                            Spacer()
+                            Button {
+                                viewModel.errorMessage = nil
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(tokens.inkMutedColor)
+                                    .frame(width: 26, height: 26)
                             }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(AppLocalization.string("Dismiss"))
                         }
-                        .animation(libraryTransitionAnimation, value: selectedCategory)
-                        .animation(libraryTransitionAnimation, value: viewModel.devices.map(\.id))
-                        // Deleting also removes Keychain credentials and syncs through iCloud, so confirm first.
-                        .confirmationDialog(
-                            String(format: AppLocalization.string("Delete \"%@\"?"), pendingDeletion?.name ?? ""),
-                            isPresented: Binding(get: { pendingDeletion != nil }, set: { if !$0 { pendingDeletion = nil } }),
-                            titleVisibility: .visible
-                        ) {
-                            Button(AppLocalization.string("Delete"), role: .destructive) {
-                                guard let device = pendingDeletion else { return }
-                                pendingDeletion = nil
-                                viewModel.deleteDevice(device)
-                            }
-                            Button(AppLocalization.string("Cancel"), role: .cancel) { pendingDeletion = nil }
-                        } message: {
-                            Text(AppLocalization.string("The saved password and SSH credentials for this computer are removed too. With iCloud Sync on, it is also removed from your other devices."))
-                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        .background(tokens.panelColor, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.orange.opacity(0.45), lineWidth: 0.9))
                         .padding(.horizontal, 20)
                     }
+
+                    if let notice = viewModel.statusNotice {
+                        HStack(spacing: 10) {
+                            Image(systemName: "checkmark.circle.fill")
+                                .foregroundStyle(Color(red: 0.19, green: 0.82, blue: 0.35))
+                            Text(AppLocalization.message(notice))
+                                .font(.system(size: 12.5))
+                                .foregroundStyle(tokens.inkPrimaryColor)
+                            Spacer()
+                            Button {
+                                viewModel.statusNotice = nil
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(tokens.inkMutedColor)
+                                    .frame(width: 26, height: 26)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(AppLocalization.string("Dismiss"))
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        .background(tokens.panelColor, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(tokens.chipBorderColor, lineWidth: 0.9))
+                        .padding(.horizontal, 20)
+                    }
+
+                    // Dedicated Bonjour View (ONLY when user explicitly clicks 'Nearby (Bonjour)' in Sidebar)
+                    if selectedCategory == .nearby && viewModel.selectedTag == nil {
+                        bonjourDedicatedView
+                    } else {
+                        let devices = displayedDevices
+                        if devices.isEmpty {
+                            emptyStateView
+                        } else {
+                            Group {
+                                if isListLayout {
+                                    VStack(spacing: 0) {
+                                        ForEach(Array(devices.enumerated()), id: \.element.id) { idx, device in
+                                            DeviceListRowView(
+                                                device: device,
+                                                tokens: tokens,
+                                                latencyMs: viewModel.lastProbeLatencyMs[device.id],
+                                                isActiveSession: isDeviceLive(device),
+                                                isSelected: selectedDeviceID == device.id,
+                                                showTopDivider: idx > 0,
+                                                onSelect: { selectedDeviceID = device.id },
+                                                onConnect: {
+                                                    selectedDeviceID = device.id
+                                                    openSession(for: device)
+                                                },
+                                                onObserve: { openSession(for: device, observeOnly: true) },
+                                                onWake: (device.macAddress?.isEmpty == false) ? { viewModel.wakeDevice(device) } : nil,
+                                                onEdit: { editingDevice = device }
+                                            )
+                                            .contextMenu { deviceContextMenu(for: device) }
+                                        }
+                                    }
+                                    .background(tokens.panelColor.opacity(0.88), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                            .strokeBorder(tokens.panelBorderColor, lineWidth: 0.9)
+                                    )
+                                    .padding(.horizontal, 20)
+                                } else {
+                                    LazyVGrid(columns: columns, spacing: 16) {
+                                        ForEach(devices) { device in
+                                            DeviceCardView(
+                                                device: device,
+                                                latencyMs: viewModel.lastProbeLatencyMs[device.id],
+                                                isActiveSession: isDeviceLive(device),
+                                                isSelected: selectedDeviceID == device.id,
+                                                onConnect: {
+                                                    selectedDeviceID = device.id
+                                                    openSession(for: device)
+                                                },
+                                                onSelect: { selectedDeviceID = device.id },
+                                                onObserve: { openSession(for: device, observeOnly: true) },
+                                                onEdit: { editingDevice = device },
+                                                onWake: { viewModel.wakeDevice(device) },
+                                                onDelete: { pendingDeletion = device }
+                                            )
+                                            .transition(.opacity.combined(with: .scale(scale: 0.98)))
+                                            .contextMenu { deviceContextMenu(for: device) }
+                                        }
+                                    }
+                                    .padding(.horizontal, 20)
+                                }
+                            }
+                            .animation(libraryTransitionAnimation, value: selectedCategory)
+                            .animation(libraryTransitionAnimation, value: viewModel.selectedTag)
+                            .animation(libraryTransitionAnimation, value: viewModel.devices.map(\.id))
+                        }
+                    }
                 }
+                .padding(.vertical, 18)
             }
-            .padding(.vertical, 24)
         }
-        .background(dashboardBackground)
-        .searchable(text: $viewModel.searchText, prompt: AppLocalization.string("Search computers or Tailscale IP"))
+        .confirmationDialog(
+            String(format: AppLocalization.string("Delete \"%@\"?"), pendingDeletion?.name ?? ""),
+            isPresented: Binding(get: { pendingDeletion != nil }, set: { if !$0 { pendingDeletion = nil } }),
+            titleVisibility: .visible
+        ) {
+            Button(AppLocalization.string("Delete"), role: .destructive) {
+                guard let device = pendingDeletion else { return }
+                pendingDeletion = nil
+                viewModel.deleteDevice(device)
+            }
+            Button(AppLocalization.string("Cancel"), role: .cancel) { pendingDeletion = nil }
+        } message: {
+            Text(AppLocalization.string("The saved password and SSH credentials for this computer are removed too. With iCloud Sync on, it is also removed from your other devices."))
+        }
+        .searchable(text: $viewModel.searchText, prompt: AppLocalization.string("Search computers or IP"))
         .refreshable {
             await viewModel.syncTailscale()
         }
@@ -522,75 +794,86 @@ public struct DeviceListView: View {
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
                 #if os(macOS)
-                Button {
-                    showingQuickSwitcher = true
-                } label: {
-                    Image(systemName: "bolt.horizontal.circle")
-                }
-                .help(AppLocalization.string("Quick Switcher"))
-                .accessibilityLabel(AppLocalization.string("Quick Switcher"))
-
-                if !sessionRegistry.sessions.isEmpty {
-                    Menu {
-                        ForEach(sessionRegistry.sessions) { entry in
-                            Button(entry.title) {
-                                SessionWindowManager.shared.focus(entry.id)
-                            }
-                        }
-                    } label: {
-                        HStack(spacing: 5) {
-                            Circle()
-                                .fill(Color.green)
-                                .frame(width: 7, height: 7)
-                            Text("\(sessionRegistry.sessions.count)")
-                                .font(.system(size: 11, weight: .bold, design: .monospaced))
-                        }
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                    }
-                    .accessibilityLabel(AppLocalization.string("Open Sessions"))
-                    .help(AppLocalization.string("Open Sessions"))
-                }
-
-                // Add Computer Button
+                // 1. Primary Action: Manual Add Machine
                 Button {
                     showingAddSheet = true
                 } label: {
-                    Image(systemName: "plus")
+                    Label(AppLocalization.string("Add Computer"), systemImage: "plus")
                 }
                 .help(AppLocalization.string("Add Computer Manually"))
                 .accessibilityLabel(AppLocalization.string("Add Computer"))
+                .accessibilityIdentifier("toolbar-add-computer")
 
+                // 2. Quick Connect (keeps direct 1-click access & macOS UI Test compatibility)
+                Button {
+                    quickConnectDraftHost = ""
+                    quickConnectDraftPort = ""
+                    quickConnectDraftProtocol = nil
+                    showingQuickConnectSheet = true
+                } label: {
+                    Image(systemName: "bolt.horizontal")
+                }
+                .help(AppLocalization.string("Quick Connect"))
+                .accessibilityLabel(AppLocalization.string("Quick Connect"))
+
+                // 3. Clean Grid / List Toggle
+                Picker(AppLocalization.string("View"), selection: $layoutModeRaw) {
+                    Image(systemName: "square.grid.2x2").tag("grid")
+                    Image(systemName: "list.bullet").tag("list")
+                }
+                .pickerStyle(.segmented)
+                .frame(width: 68)
+                .help(AppLocalization.string(isListLayout ? "Switch to Grid View" : "Switch to List View"))
+
+                // 4. Subtle '...' Overflow Menu (houses all low-frequency tools, filters, sorts, settings)
                 Menu {
                     Button {
-                        quickConnectDraftHost = ""
-                        quickConnectDraftPort = ""
-                        quickConnectDraftProtocol = nil
-                        showingQuickConnectSheet = true
+                        showingQuickSwitcher = true
                     } label: {
-                        Label(AppLocalization.string("Quick Connect…"), systemImage: "bolt.horizontal")
+                        Label(AppLocalization.string("Quick Switcher…"), systemImage: "command")
                     }
+
+                    Divider()
+
+                    Menu(AppLocalization.string("Sort Order")) {
+                        Picker(AppLocalization.string("Sort Order"), selection: $viewModel.sortOrder) {
+                            ForEach(DeviceListViewModel.SortOrder.allCases) { order in
+                                Text(AppLocalization.string(order.rawValue)).tag(order)
+                            }
+                        }
+                    }
+
+                    Menu(AppLocalization.string("Smart Filter")) {
+                        Picker(AppLocalization.string("Smart Filter"), selection: $viewModel.smartFilter) {
+                            ForEach(DeviceListViewModel.SmartFilter.allCases) { filter in
+                                Text(AppLocalization.string(filter.rawValue)).tag(filter)
+                            }
+                        }
+                    }
+
                     Divider()
                     libraryUtilityActions
+                    Divider()
+
+                    Button {
+                        initialSettingsTab = .appearance
+                        showingSettingsSheet = true
+                    } label: {
+                        Label(AppLocalization.string("Appearance & Themes…"), systemImage: "sparkles")
+                    }
+
+                    Button {
+                        initialSettingsTab = .general
+                        showingSettingsSheet = true
+                    } label: {
+                        Label(AppLocalization.string("Settings…"), systemImage: "gearshape")
+                    }
                 } label: {
                     Image(systemName: "ellipsis.circle")
                 }
                 .help(AppLocalization.string("More Actions"))
                 .accessibilityLabel(AppLocalization.string("More Actions"))
                 #else
-                Menu {
-                    ForEach(sessionRegistry.sessions) { entry in
-                        Button(entry.title) { activeSessionVM = sessionRegistry.activate(entry.id) }
-                            .accessibilityIdentifier("open-session-\(entry.number)")
-                    }
-                } label: {
-                    Label(AppLocalization.string("Open Sessions"), systemImage: "display.2")
-                }
-                .accessibilityLabel(AppLocalization.string("Open Sessions"))
-                .accessibilityIdentifier("open-sessions")
-                .disabled(sessionRegistry.sessions.isEmpty)
-
-                // Temporary or optionally saved connection
                 Button {
                     quickConnectDraftHost = ""
                     quickConnectDraftPort = ""
@@ -599,16 +882,13 @@ public struct DeviceListView: View {
                 } label: {
                     Image(systemName: "bolt.horizontal.circle")
                 }
-                .help(AppLocalization.string("Quick Connect"))
                 .accessibilityLabel(AppLocalization.string("Quick Connect"))
 
-                // Add Computer Button
                 Button {
                     showingAddSheet = true
                 } label: {
                     Image(systemName: "plus")
                 }
-                .help(AppLocalization.string("Add Computer Manually"))
                 .accessibilityLabel(AppLocalization.string("Add Computer"))
                 #endif
             }
@@ -617,6 +897,13 @@ public struct DeviceListView: View {
             ToolbarItem(placement: .topBarLeading) {
                 Menu {
                     Button {
+                        initialSettingsTab = .appearance
+                        showingSettingsSheet = true
+                    } label: {
+                        Label(AppLocalization.string("Appearance & Themes…"), systemImage: "sparkles")
+                    }
+                    Button {
+                        initialSettingsTab = .general
                         showingSettingsSheet = true
                     } label: {
                         Label(AppLocalization.string("Settings"), systemImage: "gear")
@@ -632,9 +919,145 @@ public struct DeviceListView: View {
         }
     }
 
+    #if !os(macOS)
+    private var mobileCategoryBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(DeviceCategory.sidebarPrimaryCategories) { cat in
+                    let sel = (viewModel.selectedTag == nil && selectedCategory == cat)
+                    Button {
+                        withAnimation(libraryTransitionAnimation) {
+                            viewModel.selectedTag = nil
+                            selectedCategory = cat
+                        }
+                    } label: {
+                        Text(AppLocalization.string(cat.sidebarTitleKey))
+                            .font(.system(size: 12.5, weight: sel ? .semibold : .medium))
+                            .foregroundStyle(sel ? tokens.inkPrimaryColor : tokens.inkMutedColor)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(sel ? tokens.chipColor : tokens.panelColor, in: Capsule())
+                            .overlay(Capsule().strokeBorder(sel ? tokens.chipBorderColor : tokens.panelBorderColor, lineWidth: 0.8))
+                    }
+                    .buttonStyle(.plain)
+                }
+                ForEach(viewModel.allTags, id: \.self) { tag in
+                    let sel = (viewModel.selectedTag?.caseInsensitiveCompare(tag) == .orderedSame)
+                    Button {
+                        withAnimation(libraryTransitionAnimation) {
+                            selectedCategory = .all
+                            viewModel.selectedTag = sel ? nil : tag
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "folder.fill").font(.system(size: 10.5))
+                            Text(tag).font(.system(size: 12.5, weight: sel ? .semibold : .medium))
+                        }
+                        .foregroundStyle(sel ? tokens.inkPrimaryColor : tokens.inkMutedColor)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(sel ? tokens.chipColor : tokens.panelColor, in: Capsule())
+                        .overlay(Capsule().strokeBorder(sel ? tokens.chipBorderColor : tokens.panelBorderColor, lineWidth: 0.8))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 20)
+        }
+    }
+    #endif
+
+    // MARK: - Dedicated Bonjour Discovery View (Never Pollutes 'All Computers')
+
+    private var bonjourDedicatedView: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text(AppLocalization.string("Automatically discovered Macs on your local network"))
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(tokens.inkMutedColor)
+                Spacer()
+                Text(AppLocalization.format("%d discovered", viewModel.filteredNearbyMacs.count))
+                    .font(.system(size: 12, weight: .medium, design: .monospaced))
+                    .monospacedDigit()
+                    .foregroundStyle(tokens.inkMutedColor)
+            }
+
+            if viewModel.filteredNearbyMacs.isEmpty {
+                VStack(spacing: 12) {
+                    Image(systemName: "dot.radiowaves.left.and.right")
+                        .font(.system(size: 28, weight: .light))
+                        .foregroundStyle(tokens.inkMutedColor)
+                    Text(AppLocalization.string("No nearby Macs discovered yet"))
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(tokens.inkPrimaryColor)
+                    Text(AppLocalization.string("Turn on Screen Sharing in macOS System Settings > General > Sharing on target Macs."))
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(tokens.inkMutedColor)
+                        .multilineTextAlignment(.center)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 48)
+            } else {
+                VStack(spacing: 0) {
+                    ForEach(Array(viewModel.filteredNearbyMacs.enumerated()), id: \.element.id) { idx, discovered in
+                        let isSaved = viewModel.isDiscoveredMacSaved(discovered)
+                        HStack(spacing: 12) {
+                            AetherOSEmblemView(deviceType: .mac, tokens: tokens, size: 22)
+                                .frame(width: 34, height: 34)
+                                .background(tokens.stageColor, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(tokens.panelBorderColor, lineWidth: 0.75))
+
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(discovered.name)
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundStyle(tokens.inkPrimaryColor)
+                                    .lineLimit(1)
+                                Text("\(discovered.host):\(discovered.port)")
+                                    .font(.system(size: 11.5, design: .monospaced))
+                                    .monospacedDigit()
+                                    .foregroundStyle(tokens.inkMutedColor)
+                                    .lineLimit(1)
+                            }
+
+                            Spacer()
+
+                            Button {
+                                viewModel.addDiscoveredMac(discovered)
+                            } label: {
+                                Text(AppLocalization.string("Connect"))
+                            }
+                            .buttonStyle(AetherSecondaryCapsuleButtonStyle(tokens: tokens))
+
+                            Button {
+                                _ = viewModel.saveDiscoveredMac(discovered)
+                            } label: {
+                                Text(AppLocalization.string(isSaved ? "Saved" : "Save Computer"))
+                            }
+                            .buttonStyle(AetherPrimaryCapsuleButtonStyle(tokens: tokens))
+                            .disabled(isSaved)
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 11)
+                        .overlay(alignment: .top) {
+                            if idx > 0 {
+                                Rectangle().fill(tokens.panelBorderColor).frame(height: 0.75)
+                            }
+                        }
+                    }
+                }
+                .background(tokens.panelColor.opacity(0.88), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(tokens.panelBorderColor, lineWidth: 0.9)
+                )
+            }
+        }
+        .padding(.horizontal, 20)
+    }
+
     private var libraryTransitionAnimation: Animation? {
         guard !reduceMotion, viewModel.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
-        return .smooth(duration: 0.22)
+        return .spring(response: 0.25, dampingFraction: 0.86)
     }
 
     @ViewBuilder
@@ -645,8 +1068,6 @@ public struct DeviceListView: View {
             Label(AppLocalization.string(viewModel.isSyncingTailscale ? "Syncing…" : "Sync Tailscale Devices"), systemImage: "arrow.triangle.2.circlepath")
         }
         .disabled(viewModel.isSyncingTailscale)
-        .help(AppLocalization.string("Sync Tailscale Online Nodes"))
-        .accessibilityLabel(AppLocalization.string("Sync Tailscale Devices"))
 
         Button {
             Task { await viewModel.probeSavedDevicesReachability() }
@@ -654,8 +1075,6 @@ public struct DeviceListView: View {
             Label(AppLocalization.string("Check Reachability"), systemImage: "wave.3.right")
         }
         .disabled(viewModel.isProbingReachability || viewModel.devices.isEmpty)
-        .help(AppLocalization.string("Check Reachability"))
-        .accessibilityLabel(AppLocalization.string("Check Reachability"))
 
         if !viewModel.devices.isEmpty {
             Button {
@@ -692,16 +1111,12 @@ public struct DeviceListView: View {
         } label: {
             Label(AppLocalization.string("Connection History"), systemImage: "clock.arrow.circlepath")
         }
-        .help(AppLocalization.string("Connection History"))
-        .accessibilityLabel(AppLocalization.string("Connection History"))
 
         Button {
             showingLogs = true
         } label: {
             Label(AppLocalization.string("Diagnostic Logs"), systemImage: "list.bullet.rectangle")
         }
-        .help(AppLocalization.string("View Diagnostic Logs"))
-        .accessibilityLabel(AppLocalization.string("Diagnostic Logs"))
 
         Divider()
 
@@ -741,245 +1156,6 @@ public struct DeviceListView: View {
         } label: {
             Label(AppLocalization.string("Backup & Restore"), systemImage: "externaldrive.badge.icloud")
         }
-        .help(AppLocalization.string("Backup & Restore"))
-        .accessibilityLabel(AppLocalization.string("Backup & Restore"))
-    }
-
-    // MARK: - Active Sessions Strip & Dashboard Header
-
-    private var activeSessionsStrip: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 6) {
-                Circle()
-                    .fill(Color.green)
-                    .frame(width: 8, height: 8)
-                Text(AppLocalization.string("Open Sessions"))
-                    .font(.system(size: 14, weight: .bold))
-                Spacer()
-                Text("\(sessionRegistry.sessions.count)")
-                    .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(.secondary)
-            }
-            .padding(.horizontal, 20)
-
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 12) {
-                    ForEach(sessionRegistry.sessions) { entry in
-                        HStack(spacing: 10) {
-                            Button {
-                                #if os(macOS)
-                                SessionWindowManager.shared.focus(entry.id)
-                                #else
-                                activeSessionVM = sessionRegistry.activate(entry.id)
-                                #endif
-                            } label: {
-                                HStack(spacing: 10) {
-                                    Circle()
-                                        .fill(entry.viewModel.sessionState == .connected ? Color.green : Color.orange)
-                                        .frame(width: 8, height: 8)
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(entry.title)
-                                            .font(.system(size: 13.5, weight: .semibold))
-                                            .foregroundStyle(.primary)
-                                            .lineLimit(1)
-                                        Text("\(entry.viewModel.device.remoteProtocol.rawValue) · \(entry.viewModel.isObserveOnly ? AppLocalization.string("Observe Only") : AppLocalization.string("Control"))")
-                                            .font(.system(size: 11))
-                                            .foregroundStyle(.secondary)
-                                    }
-                                }
-                            }
-                            .buttonStyle(.plain)
-
-                            #if os(macOS)
-                            Button {
-                                SessionWindowManager.shared.close(entry.id)
-                            } label: {
-                                Image(systemName: "xmark.circle.fill")
-                                    .font(.system(size: 14))
-                                    .foregroundStyle(.secondary)
-                            }
-                            .buttonStyle(.plain)
-                            .help(AppLocalization.string("Disconnect"))
-                            .accessibilityLabel(AppLocalization.string("Disconnect"))
-                            #endif
-                        }
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 10)
-                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        .overlay {
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .strokeBorder(Color.green.opacity(0.32), lineWidth: 1)
-                        }
-                    }
-                }
-                .padding(.horizontal, 20)
-            }
-        }
-    }
-
-    private var headerTitle: String {
-        if let tag = viewModel.selectedTag {
-            return "#\(tag)"
-        }
-        return AppLocalization.string(selectedCategory.rawValue)
-    }
-
-    private var headerSubtitle: String {
-        let countText = AppLocalization.format(displayedDevices.count == 1 ? "%d computer" : "%d computers", displayedDevices.count)
-        let onlineCount = displayedDevices.filter { viewModel.lastProbeLatencyMs[$0.id] != nil || ($0.isTailscaleNode && $0.isOnline) }.count
-        if onlineCount > 0 {
-            return "\(countText) · \(AppLocalization.format("%d online", onlineCount))"
-        }
-        return countText
-    }
-
-    private var dashboardHeader: some View {
-        HStack(alignment: .bottom, spacing: 12) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(headerTitle)
-                    .font(.system(size: 26, weight: .bold, design: .rounded))
-                    .tracking(-0.5)
-                Text(headerSubtitle)
-                    .font(.system(size: 13))
-                    .foregroundStyle(.secondary)
-            }
-            Spacer(minLength: 0)
-            HStack(spacing: 8) {
-                if viewModel.isProbingReachability {
-                    ProgressView()
-                        .controlSize(.small)
-                        .padding(.trailing, 4)
-                }
-
-                Menu {
-                    Picker(AppLocalization.string("Smart Filter"), selection: $viewModel.smartFilter) {
-                        ForEach(DeviceListViewModel.SmartFilter.allCases) { filter in
-                            Text(AppLocalization.string(filter.rawValue)).tag(filter)
-                        }
-                    }
-                    if !viewModel.devices.isEmpty {
-                        Divider()
-                        Button {
-                            showingBulkTagSheet = true
-                        } label: {
-                            Label(AppLocalization.string("Bulk Tag Computers…"), systemImage: "tag")
-                        }
-                    }
-                    if !viewModel.wakeableDevices().isEmpty {
-                        Divider()
-                        Button {
-                            _ = viewModel.wakeAllDevices()
-                        } label: {
-                            Label(AppLocalization.string("Wake All Wakeable Computers"), systemImage: "power")
-                        }
-                    }
-                } label: {
-                    Image(systemName: viewModel.smartFilter == .all ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(viewModel.smartFilter == .all ? Color.secondary : Color.accentColor)
-                        .frame(width: 30, height: 30)
-                        .background(.regularMaterial, in: Circle())
-                }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .fixedSize()
-                .help(AppLocalization.string("Smart Filter"))
-                .accessibilityLabel(AppLocalization.string("Smart Filter"))
-
-                Menu {
-                    Picker(AppLocalization.string("Sort Order"), selection: $viewModel.sortOrder) {
-                        ForEach(DeviceListViewModel.SortOrder.allCases) { order in
-                            Text(AppLocalization.string(order.rawValue)).tag(order)
-                        }
-                    }
-                } label: {
-                    Image(systemName: "arrow.up.arrow.down")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 30, height: 30)
-                        .background(.regularMaterial, in: Circle())
-                }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .fixedSize()
-                .help(AppLocalization.string("Sort Order"))
-                .accessibilityLabel(AppLocalization.string("Sort Order"))
-
-                Button {
-                    withAnimation(libraryTransitionAnimation) {
-                        layoutModeRaw = isListLayout ? "grid" : "list"
-                    }
-                } label: {
-                    Image(systemName: isListLayout ? "square.grid.2x2" : "list.bullet")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 30, height: 30)
-                        .background(.regularMaterial, in: Circle())
-                }
-                .buttonStyle(.plain)
-                .help(AppLocalization.string(isListLayout ? "Switch to Grid View" : "Switch to List View"))
-                .accessibilityLabel(AppLocalization.string(isListLayout ? "Switch to Grid View" : "Switch to List View"))
-            }
-        }
-        .padding(.horizontal, 20)
-        .padding(.bottom, 10)
-    }
-
-    private var tagFilterBar: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                Button {
-                    withAnimation(libraryTransitionAnimation) {
-                        viewModel.selectedTag = nil
-                    }
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "tag")
-                            .font(.system(size: 11, weight: .semibold))
-                        Text(AppLocalization.string("All Tags"))
-                            .font(.system(size: 12, weight: .semibold))
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
-                    .foregroundStyle(viewModel.selectedTag == nil ? Color.white : Color.primary)
-                    .background(
-                        viewModel.selectedTag == nil ? Color.accentColor : Color.secondary.opacity(0.12),
-                        in: Capsule()
-                    )
-                }
-                .buttonStyle(.plain)
-
-                ForEach(viewModel.allTags, id: \.self) { tag in
-                    let isSelected = viewModel.selectedTag?.caseInsensitiveCompare(tag) == .orderedSame
-                    Button {
-                        withAnimation(libraryTransitionAnimation) {
-                            viewModel.selectedTag = isSelected ? nil : tag
-                        }
-                    } label: {
-                        Text(tag)
-                            .font(.system(size: 12, weight: .medium))
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 6)
-                            .foregroundStyle(isSelected ? Color.white : Color.primary)
-                            .background(
-                                isSelected ? Color.accentColor : Color.secondary.opacity(0.12),
-                                in: Capsule()
-                            )
-                    }
-                    .buttonStyle(.plain)
-                    .contextMenu {
-                        if !viewModel.wakeableDevices(matchingTag: tag).isEmpty {
-                            Button {
-                                _ = viewModel.wakeAllDevices(matchingTag: tag)
-                            } label: {
-                                Label(AppLocalization.string("Wake All Wakeable Computers"), systemImage: "power")
-                            }
-                        }
-                    }
-                }
-            }
-            .padding(.horizontal, 20)
-        }
     }
 
     @ViewBuilder
@@ -987,7 +1163,7 @@ public struct DeviceListView: View {
         Button {
             openSession(for: device)
         } label: {
-            Label(AppLocalization.string("Connect"), systemImage: "arrow.up.right.video")
+            Label(AppLocalization.string("Connect"), systemImage: "play.fill")
         }
 
         Button {
@@ -1006,15 +1182,6 @@ public struct DeviceListView: View {
         #endif
 
         Button {
-            viewModel.toggleFavorite(for: device)
-        } label: {
-            Label(
-                AppLocalization.string(device.isFavorite ? "Remove from Favorites" : "Add to Favorites"),
-                systemImage: device.isFavorite ? "star.slash" : "star"
-            )
-        }
-
-        Button {
             editingDevice = device
         } label: {
             Label(AppLocalization.string("Edit Computer..."), systemImage: "pencil")
@@ -1024,6 +1191,15 @@ public struct DeviceListView: View {
             _ = viewModel.duplicateDevice(device)
         } label: {
             Label(AppLocalization.string("Duplicate Computer"), systemImage: "plus.square.on.square")
+        }
+
+        Button {
+            viewModel.toggleFavorite(for: device)
+        } label: {
+            Label(
+                AppLocalization.string(device.isFavorite ? "Remove from Favorites" : "Add to Favorites"),
+                systemImage: device.isFavorite ? "star.slash" : "star"
+            )
         }
 
         Button {
@@ -1046,19 +1222,6 @@ public struct DeviceListView: View {
             Label(AppLocalization.string("Copy Connection Link"), systemImage: "link")
         }
 
-        Button {
-            let shareable = ConnectionLink.connectURL(for: device).absoluteString
-            #if canImport(UIKit)
-            UIPasteboard.general.string = shareable
-            #elseif canImport(AppKit)
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(shareable, forType: .string)
-            #endif
-            viewModel.statusNotice = "Shareable link copied"
-        } label: {
-            Label(AppLocalization.string("Copy Shareable Connect Link"), systemImage: "square.and.arrow.up")
-        }
-
         if let mac = device.macAddress, !mac.isEmpty {
             Button {
                 viewModel.wakeDevice(device)
@@ -1076,96 +1239,22 @@ public struct DeviceListView: View {
         }
     }
 
-    private var nearbyBonjourSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 6) {
-                Image(systemName: "dot.radiowaves.left.and.right")
-                    .foregroundColor(.accentColor)
-                Text(AppLocalization.string("Nearby Macs (Local Wi-Fi)"))
-                    .font(.system(size: 15, weight: .bold))
-                Spacer()
-                Text(AppLocalization.format("%d discovered", viewModel.filteredNearbyMacs.count))
-                    .font(.system(size: 12))
-                    .foregroundColor(.secondary)
-            }
-            .padding(.horizontal, 20)
-
-            // Mouse users need the scroller to discover cards beyond the window edge.
-            ScrollView(.horizontal, showsIndicators: Self.showsHorizontalScroller) {
-                HStack(spacing: 12) {
-                    ForEach(viewModel.filteredNearbyMacs) { discovered in
-                        let isSaved = viewModel.isDiscoveredMacSaved(discovered)
-                        HStack(spacing: 8) {
-                            Button {
-                                viewModel.addDiscoveredMac(discovered)
-                            } label: {
-                                HStack(spacing: 10) {
-                                    Image(systemName: "apple.logo")
-                                        .font(.system(size: 18))
-                                        .foregroundColor(.primary)
-                                        .frame(width: 28, height: 28)
-                                        .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(discovered.name)
-                                            .font(.system(size: 13.5, weight: .semibold))
-                                            .foregroundColor(.primary)
-                                            .lineLimit(1)
-                                        Text(discovered.host)
-                                            .font(.system(size: 11, design: .monospaced))
-                                            .foregroundColor(.secondary)
-                                            .lineLimit(1)
-                                            .truncationMode(.middle)
-                                    }
-                                    .frame(width: 152, alignment: .leading)
-                                }
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel(AppLocalization.format("Connect to %@", discovered.name))
-
-                            Button {
-                                _ = viewModel.saveDiscoveredMac(discovered)
-                            } label: {
-                                Image(systemName: isSaved ? "checkmark.circle.fill" : "plus.circle.fill")
-                                    .font(.system(size: 16))
-                                    .foregroundColor(isSaved ? .green : .accentColor)
-                            }
-                            .buttonStyle(.plain)
-                            .disabled(isSaved)
-                            .help(AppLocalization.string(isSaved ? "Saved" : "Save Computer"))
-                            .accessibilityLabel(AppLocalization.format("Add %@", discovered.name))
-                        }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 10)
-                        .frame(width: 248)
-                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .stroke(Color.primary.opacity(0.08), lineWidth: 1)
-                        )
-                    }
-                }
-                .padding(.horizontal, 20)
-                // Keep a visible scroller clear of the card edges.
-                .padding(.bottom, Self.showsHorizontalScroller ? 8 : 0)
-            }
-        }
-    }
-
-    #if os(macOS)
-    static let showsHorizontalScroller = true
-    #else
-    static let showsHorizontalScroller = false
-    #endif
-
     private var displayedDevices: [RemoteDevice] {
-        viewModel.filteredDevices.filter(selectedCategory.matches)
+        if viewModel.selectedTag != nil {
+            return viewModel.filteredDevices
+        }
+        if selectedCategory == .recent {
+            return viewModel.filteredDevices
+                .filter { $0.lastConnected != nil }
+                .sorted { ($0.lastConnected ?? .distantPast) > ($1.lastConnected ?? .distantPast) }
+        }
+        return viewModel.filteredDevices.filter(selectedCategory.matches)
     }
 
     private func sidebarCount(for category: DeviceCategory) -> Int {
         switch category {
         case .all: return viewModel.devices.count
+        case .recent: return viewModel.devices.filter { $0.lastConnected != nil }.count
         case .nearby: return viewModel.filteredNearbyMacs.count
         default: return viewModel.devices.filter(category.matches).count
         }
@@ -1173,18 +1262,6 @@ public struct DeviceListView: View {
 
     private func isDeviceLive(_ device: RemoteDevice) -> Bool {
         sessionRegistry.sessions.contains { $0.viewModel.device.id == device.id }
-    }
-
-    private var showsNearbyDevices: Bool {
-        !viewModel.filteredNearbyMacs.isEmpty && (selectedCategory == .all || selectedCategory == .nearby)
-    }
-
-    private var dashboardBackground: Color {
-        #if os(macOS)
-        Color(nsColor: .windowBackgroundColor)
-        #else
-        Color(uiColor: .systemGroupedBackground)
-        #endif
     }
 
     private func openSession(for device: RemoteDevice, observeOnly: Bool? = nil) {
@@ -1224,7 +1301,6 @@ public struct DeviceListView: View {
             if !resolved.requiresIndependentSession,
                let existing = sessionRegistry.reusableEntry(for: resolved.device.id),
                activeSessionVM === existing.viewModel {
-                // The requested saved connection is already presented; do not queue a reopening.
                 return
             }
             #endif
@@ -1238,7 +1314,6 @@ public struct DeviceListView: View {
     }
 
     private func openPendingConnectionLink() {
-        // A locked app must not use saved Keychain passwords to open sessions from links or Shortcuts.
         guard !appLockService.blocksAccess else { return }
         guard !showingAddSheet, !showingQuickConnectSheet, !showingSettingsSheet,
               !showingLogs, editingDevice == nil, pendingQuickSession == nil,
@@ -1276,228 +1351,170 @@ public struct DeviceListView: View {
     }
     #endif
 
-    private var savedComputersHint: some View {
-        HStack(spacing: 12) {
-            Image(systemName: "display.2")
-                .foregroundStyle(.secondary)
-            Text(AppLocalization.string("No saved computers yet. Select + on a nearby Mac or add one by address."))
-                .font(.system(size: 13))
-                .foregroundColor(.secondary)
-            Spacer(minLength: 8)
-            Button {
-                showingAddSheet = true
-            } label: {
-                Label(AppLocalization.string("Add computer"), systemImage: "plus")
-            }
-            .buttonStyle(.bordered)
-        }
-        .padding(.horizontal, 20)
-        .accessibilityIdentifier("saved-computers-hint")
-    }
-
     private var emptyStateView: some View {
-        let isFiltered = viewModel.hasActiveFilters
-        return VStack(spacing: 20) {
-            Image(systemName: "display.2")
-                .font(.system(size: 38, weight: .ultraLight))
-                .foregroundStyle(.secondary)
-                .frame(width: 88, height: 88)
-                .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 24))
+        let isFiltered = viewModel.hasActiveFilters || selectedCategory == .recent
+        return VStack(spacing: 16) {
+            Image(systemName: "desktopcomputer")
+                .font(.system(size: 32, weight: .light))
+                .foregroundStyle(tokens.inkMutedColor)
+                .frame(width: 68, height: 68)
+                .background(tokens.panelColor, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .strokeBorder(tokens.panelBorderColor, lineWidth: 0.9)
+                )
 
             Text(AppLocalization.string(isFiltered ? "No matching computers" : "No computers here yet"))
-                .font(.system(size: 20, weight: .semibold))
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(tokens.inkPrimaryColor)
 
-            Text(AppLocalization.string(isFiltered ? "Try a different name or address." : "Add a computer to start a remote session. You can also sync devices from your tailnet."))
-                .font(.system(size: 14))
-                .foregroundColor(.secondary)
+            Text(AppLocalization.string(isFiltered ? "Try a different name or address." : "Enter an IP or hostname to add a remote machine in seconds."))
+                .font(.system(size: 13))
+                .foregroundStyle(tokens.inkMutedColor)
                 .multilineTextAlignment(.center)
-                .padding(.horizontal, 32)
+                .padding(.horizontal, 28)
 
-            if isFiltered {
+            if viewModel.hasActiveFilters {
                 Button {
                     withAnimation(libraryTransitionAnimation) {
                         viewModel.resetFilters()
                     }
                 } label: {
                     Label(AppLocalization.string("Reset Filters"), systemImage: "arrow.counterclockwise")
-                        .font(.system(size: 14, weight: .semibold))
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 6)
                 }
-                .buttonStyle(.bordered)
-                .padding(.top, 6)
-            } else if selectedCategory == .all {
+                .buttonStyle(AetherSecondaryCapsuleButtonStyle(tokens: tokens))
+            } else {
                 Button {
                     showingAddSheet = true
                 } label: {
-                    Label(AppLocalization.string("Add computer"), systemImage: "plus")
-                        .font(.system(size: 15, weight: .semibold))
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 8)
+                    Label(AppLocalization.string("Add Computer"), systemImage: "plus")
                 }
-                .buttonStyle(.borderedProminent)
-                .padding(.top, 10)
+                .buttonStyle(AetherPrimaryCapsuleButtonStyle(tokens: tokens))
+                .accessibilityIdentifier("empty-add-computer")
             }
         }
-        .frame(maxWidth: 420)
+        .frame(maxWidth: 400)
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 48)
+        .padding(.vertical, 72)
     }
 }
 
+// MARK: - High-Density Jump List Row
+
 private struct DeviceListRowView: View {
-    @ObservedObject private var languageSettings = AppLanguageSettings.shared
     let device: RemoteDevice
+    let tokens: AetherThemeTokens
     var latencyMs: Int? = nil
     var isActiveSession: Bool = false
+    var isSelected: Bool = false
+    var showTopDivider: Bool = false
+    let onSelect: () -> Void
     let onConnect: () -> Void
     var onObserve: (() -> Void)? = nil
     let onWake: (() -> Void)?
     let onEdit: () -> Void
 
+    @State private var isHovered = false
+
     var body: some View {
-        Button(action: onConnect) {
-            HStack(spacing: 14) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(Color(red: 0.14, green: 0.18, blue: 0.23))
-                        .frame(width: 56, height: 40)
-                    if let thumb = ThumbnailStore.shared.cachedThumbnail(for: device.id) {
-                        Image(decorative: thumb, scale: 1.0)
-                            .resizable()
-                            .aspectRatio(contentMode: .fill)
-                            .frame(width: 56, height: 40)
-                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    } else {
-                        Image(systemName: device.deviceType.systemIcon)
-                            .font(.system(size: 18, weight: .medium))
-                            .foregroundStyle(.white.opacity(0.9))
+        HStack(spacing: 12) {
+            AetherOSEmblemView(deviceType: device.deviceType, tokens: tokens, size: 18)
+                .frame(width: 28, height: 28)
+
+            HStack(spacing: 8) {
+                Text(device.name)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(tokens.inkPrimaryColor)
+                    .lineLimit(1)
+
+                if isActiveSession {
+                    HStack(spacing: 4) {
+                        Circle().fill(Color(red: 0.19, green: 0.82, blue: 0.35)).frame(width: 6, height: 6)
+                        Text(AppLocalization.string("Live"))
+                            .font(.system(size: 11, weight: .medium))
                     }
+                    .foregroundStyle(Color(red: 0.19, green: 0.82, blue: 0.35))
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(Color(red: 0.19, green: 0.82, blue: 0.35).opacity(0.15), in: Capsule())
                 }
-
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 6) {
-                        Text(device.name)
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
-                        if device.isFavorite {
-                            Image(systemName: "star.fill")
-                                .font(.system(size: 10))
-                                .foregroundStyle(.yellow)
-                        }
-                        if isActiveSession {
-                            HStack(spacing: 4) {
-                                Circle().fill(Color.green).frame(width: 6, height: 6)
-                                Text(AppLocalization.string("Live"))
-                                    .font(.system(size: 9.5, weight: .bold))
-                            }
-                            .foregroundStyle(.green)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(Color.green.opacity(0.14), in: Capsule())
-                        }
-                        Text(device.remoteProtocol.rawValue)
-                            .font(.system(size: 9, weight: .bold, design: .rounded))
-                            .foregroundStyle(device.remoteProtocol == .rdp ? .blue : .teal)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background((device.remoteProtocol == .rdp ? Color.blue : Color.teal).opacity(0.12), in: Capsule())
-                        if let latencyMs {
-                            Text("\(latencyMs) ms")
-                                .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                                .foregroundStyle(.green)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background(Color.green.opacity(0.12), in: Capsule())
-                        }
-                    }
-
-                    HStack(spacing: 8) {
-                        Text("\(device.host):\(device.port)")
-                            .font(.system(size: 11, design: .monospaced))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                        if let lastConnected = device.lastConnected {
-                            Text("· \(DeviceCardView.relativeDateString(lastConnected, locale: languageSettings.locale))")
-                                .font(.system(size: 11))
-                                .foregroundStyle(.secondary.opacity(0.8))
-                                .lineLimit(1)
-                        } else if let notes = device.notes, !notes.isEmpty {
-                            Text("· \(notes)")
-                                .font(.system(size: 11))
-                                .foregroundStyle(.secondary.opacity(0.85))
-                                .lineLimit(1)
-                        }
-                        if !device.tags.isEmpty {
-                            HStack(spacing: 4) {
-                                ForEach(device.tags.prefix(3), id: \.self) { tag in
-                                    Text(tag)
-                                        .font(.system(size: 9, weight: .medium))
-                                        .foregroundStyle(.secondary)
-                                        .padding(.horizontal, 5)
-                                        .padding(.vertical, 1.5)
-                                        .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 4))
-                                }
-                            }
-                        }
-                    }
-                }
-
-                Spacer(minLength: 8)
-
-                if let onObserve {
-                    Button(action: onObserve) {
-                        Image(systemName: "eye")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(.secondary)
-                            .frame(width: 28, height: 28)
-                            .background(Color.secondary.opacity(0.1), in: Circle())
-                            .frame(minWidth: 44, minHeight: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .help(AppLocalization.string("Connect in Observe Mode"))
-                    .accessibilityLabel(AppLocalization.string("Connect in Observe Mode"))
-                }
-
-                if let onWake {
-                    Button(action: onWake) {
-                        Image(systemName: "bolt.fill")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(.orange)
-                            .frame(width: 28, height: 28)
-                            .background(Color.orange.opacity(0.14), in: Circle())
-                            .frame(minWidth: 44, minHeight: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .help(AppLocalization.string("Wake Mac (WOL)"))
-                    .accessibilityLabel(AppLocalization.string("Wake Mac (WOL)"))
-                }
-
-                Button(action: onEdit) {
-                    Image(systemName: "slider.horizontal.3")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 28, height: 28)
-                        .background(Color.secondary.opacity(0.1), in: Circle())
-                        .frame(minWidth: 44, minHeight: 44)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help(AppLocalization.string("Edit Computer..."))
-                .accessibilityLabel(AppLocalization.string("Edit Computer..."))
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(isActiveSession ? Color.green.opacity(0.35) : Color.primary.opacity(0.08), lineWidth: 1)
+
+            Spacer(minLength: 8)
+
+            Text("\(device.host):\(device.port)")
+                .font(.system(size: 12, design: .monospaced))
+                .monospacedDigit()
+                .foregroundStyle(tokens.inkMutedColor)
+                .lineLimit(1)
+
+            if let latencyMs {
+                Text("\(latencyMs) ms")
+                    .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                    .monospacedDigit()
+                    .foregroundStyle(Color(red: 0.19, green: 0.82, blue: 0.35))
+                    .frame(width: 56, alignment: .trailing)
+            }
+
+            Text(device.remoteProtocol == .rdp ? "RDP" : "VNC")
+                .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                .foregroundStyle(tokens.inkMutedColor)
+                .frame(width: 36, alignment: .trailing)
+
+            Button(action: onEdit) {
+                Image(systemName: "slider.horizontal.3")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(tokens.inkMutedColor)
+                    .frame(width: 28, height: 28)
+            }
+            .buttonStyle(.plain)
+            .help(AppLocalization.string("Edit Computer..."))
+
+            Button(action: onConnect) {
+                Text(AppLocalization.string(isActiveSession ? "Focus" : "Connect"))
+            }
+            .buttonStyle(AetherPrimaryCapsuleButtonStyle(tokens: tokens))
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 9)
+        .background(isSelected ? tokens.chipColor : (isHovered ? tokens.tileHoverColor : Color.clear))
+        .overlay(alignment: .top) {
+            if showTopDivider {
+                Rectangle().fill(tokens.panelBorderColor).frame(height: 0.75)
             }
         }
-        .buttonStyle(ControlPressStyle(pressedScale: 0.992))
+        .contentShape(Rectangle())
+        .onTapGesture { onSelect() }
+        .onHover { isHovered = $0 }
+    }
+}
+
+// MARK: - Unified Settings & Living Spectrum Appearance Window
+
+public enum SettingsTab: String, CaseIterable, Identifiable, Sendable {
+    case appearance
+    case general
+    case syncAndNetwork
+    case security
+
+    public var id: String { rawValue }
+
+    public var titleKey: String {
+        switch self {
+        case .appearance: return "Appearance & Themes"
+        case .general: return "Session & Language"
+        case .syncAndNetwork: return "iCloud & Tailscale"
+        case .security: return "SSH Keys & Security"
+        }
+    }
+
+    public var icon: String {
+        switch self {
+        case .appearance: return "sparkles"
+        case .general: return "display"
+        case .syncAndNetwork: return "icloud"
+        case .security: return "key.fill"
+        }
     }
 }
 
@@ -1545,161 +1562,287 @@ private struct ComputerSyncSettingsSection: View {
     }
 }
 
-/// Settings sheet for configuring Tailscale API credentials, iCloud Sync, and Security Lock
+/// Settings window uniting the 11-theme Color Study Studio Deck with Session, Tailscale, iCloud, and Security settings.
 public struct TailscaleSettingsSheet: View {
+    @Environment(\.colorScheme) private var colorScheme
+    @ObservedObject private var themeController: AetherThemeController
     @ObservedObject private var languageSettings = AppLanguageSettings.shared
     @ObservedObject private var appLockService = AppLockService.shared
     @ObservedObject private var sessionPrefs = AppSessionPreferences.shared
     @ObservedObject public var viewModel: DeviceListViewModel
     @Environment(\.dismiss) private var dismiss
 
-    public init(viewModel: DeviceListViewModel) {
+    @State private var selectedTab: SettingsTab
+
+    public init(
+        viewModel: DeviceListViewModel,
+        initialTab: SettingsTab = .appearance,
+        themeController: AetherThemeController? = nil
+    ) {
         self.viewModel = viewModel
+        self.themeController = themeController ?? .shared
+        _selectedTab = State(initialValue: initialTab)
+    }
+
+    private var tokens: AetherThemeTokens {
+        themeController.snapshot.tokens(for: colorScheme)
     }
 
     public var body: some View {
-        NavigationStack {
-            Form {
-                Section(header: Text(AppLocalization.string("Language"))) {
-                    Picker(AppLocalization.string("App Language"), selection: $languageSettings.language) {
-                        ForEach(AppLanguage.allCases) { language in
-                            Text(language.displayName).tag(language)
+        #if os(macOS)
+        HStack(spacing: 0) {
+            // Left Settings Sidebar
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(SettingsTab.allCases) { tab in
+                    let isSelected = (selectedTab == tab)
+                    Button {
+                        withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
+                            selectedTab = tab
                         }
-                    }
-                    .accessibilityIdentifier("app-language")
-                }
-
-                Section(
-                    header: Text(AppLocalization.string("Session Defaults")),
-                    footer: Text(AppLocalization.string("Configure default control mode, display scaling, and window behavior for new remote sessions.")).formFooterStyle()
-                ) {
-                    Toggle(AppLocalization.string("Start in Observe Only Mode"), isOn: $sessionPrefs.defaultObserveOnly)
-                        .accessibilityIdentifier("prefs-default-observe")
-                    Picker(AppLocalization.string("Default Scaling"), selection: $sessionPrefs.defaultScalingMode) {
-                        ForEach(RemoteDevice.DisplayScalingMode.allCases, id: \.self) { mode in
-                            Text(AppLocalization.string(mode.rawValue)).tag(mode)
-                        }
-                    }
-                    .accessibilityIdentifier("prefs-default-scaling")
-                    Toggle(AppLocalization.string("Show Performance HUD"), isOn: $sessionPrefs.showPerformanceHUD)
-                        .accessibilityIdentifier("prefs-show-hud")
-                    #if os(macOS)
-                    Toggle(AppLocalization.string("Auto-Hide Session Top Bar"), isOn: $sessionPrefs.autoHideSessionTopBar)
-                        .accessibilityIdentifier("prefs-autohide-topbar")
-                    Toggle(AppLocalization.string("Confirm Before Closing Active Session"), isOn: $sessionPrefs.confirmBeforeClosingActiveSession)
-                        .accessibilityIdentifier("prefs-confirm-close")
-                    Toggle(AppLocalization.string("Prefer Tabbed Session Windows"), isOn: $sessionPrefs.preferTabbedSessionWindows)
-                        .accessibilityIdentifier("prefs-tabbed-windows")
-                    #endif
-                    Toggle(AppLocalization.string("Check Reachability on Launch"), isOn: $sessionPrefs.autoProbeReachabilityOnLaunch)
-                        .accessibilityIdentifier("prefs-auto-probe")
-                }
-
-                ComputerSyncSettingsSection(service: viewModel.syncService)
-
-                Section(
-                    header: Text(AppLocalization.string("Security & Privacy")),
-                    footer: Text(AppLocalization.string("Require biometric authentication or passcode to unlock AetherScreens and protect saved computer credentials.")).formFooterStyle()
-                ) {
-                    Toggle(
-                        AppLocalization.string("App Lock"),
-                        isOn: $appLockService.isLockEnabled
-                    )
-                    .accessibilityIdentifier("app-lock-toggle")
-
-                    if appLockService.isLockEnabled {
-                        Picker(AppLocalization.string("Require Lock"), selection: $appLockService.autoLockInterval) {
-                            ForEach(AutoLockInterval.allCases) { interval in
-                                Text(AppLocalization.string(interval.titleKey)).tag(interval)
-                            }
-                        }
-                        .accessibilityIdentifier("app-lock-interval-picker")
-                    }
-                }
-
-                Section(
-                    header: Text(AppLocalization.string("Clipboard")),
-                    footer: Text(AppLocalization.string("Automatically synchronize the clipboard between your local device and the remote computer during active sessions.")).formFooterStyle()
-                ) {
-                    Toggle(
-                        AppLocalization.string("Automatic Clipboard Sync"),
-                        isOn: Binding(
-                            get: { UserDefaults.standard.object(forKey: SessionViewModel.autoClipboardSyncKey) as? Bool ?? true },
-                            set: { UserDefaults.standard.set($0, forKey: SessionViewModel.autoClipboardSyncKey) }
-                        )
-                    )
-                    .accessibilityIdentifier("auto-clipboard-sync-toggle")
-                }
-
-                Section(
-                    header: Text(AppLocalization.string("Tailscale API Credentials")),
-                    footer: Text(AppLocalization.string("Generate an API Access Token or OAuth Client in your Tailscale Admin Console (Settings > Keys). This allows AetherScreens to automatically discover your online devices.")).formFooterStyle()
-                ) {
-                    SecureField(AppLocalization.string("API Access Token (tskey-api-...)"), text: $viewModel.tailscaleApiKey)
-                        .autocorrectionDisabled()
-                        #if canImport(UIKit)
-                        .textInputAutocapitalization(.never)
-                        .keyboardType(.asciiCapable)
-                        #endif
-                    TextField(AppLocalization.string("Tailnet Name (Optional, e.g. example.com)"), text: $viewModel.tailnetName)
-                        .autocorrectionDisabled()
-                        #if canImport(UIKit)
-                        .textInputAutocapitalization(.never)
-                        .keyboardType(.URL)
-                        #endif
-                }
-
-                Section(header: Text(AppLocalization.string("Secure Connection"))) {
-                    NavigationLink {
-                        SSHKeyLibraryView(viewModel: viewModel)
                     } label: {
-                        Label(AppLocalization.string("SSH Keys"), systemImage: "key")
+                        HStack(spacing: 9) {
+                            Image(systemName: tab.icon)
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .foregroundStyle(isSelected ? tokens.ctaColor : tokens.inkMutedColor)
+                                .frame(width: 18)
+                            Text(AppLocalization.string(tab.titleKey))
+                                .font(.system(size: 12.5, weight: isSelected ? .semibold : .medium))
+                                .foregroundStyle(isSelected ? tokens.inkPrimaryColor : tokens.inkMutedColor)
+                                .lineLimit(1)
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 8)
+                        .background(
+                            isSelected ? tokens.chipColor : Color.clear,
+                            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .strokeBorder(isSelected ? tokens.chipBorderColor : Color.clear, lineWidth: 0.8)
+                        )
+                        .contentShape(Rectangle())
                     }
-                    .accessibilityIdentifier("ssh-key-library")
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("settings-tab-\(tab.rawValue)")
                 }
 
-                Section(header: Text(AppLocalization.string("About AetherScreens"))) {
-                    Link(destination: URL(string: "https://aethernative.com/apps/aetherscreens/privacy/")!) {
-                        Label(AppLocalization.string("Privacy Policy"), systemImage: "hand.raised")
-                    }
-                    .accessibilityIdentifier("app-privacy-policy")
-                    Link(destination: URL(string: "https://aethernative.com/apps/aetherscreens/support/")!) {
-                        Label(AppLocalization.string("Support"), systemImage: "questionmark.circle")
-                    }
-                    .accessibilityIdentifier("app-support")
-                }
+                Spacer()
 
-                Section(header: Text(AppLocalization.string("About macOS Screen Sharing"))) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(AppLocalization.string("1. Open System Settings on Mac > General > Sharing."))
-                            .font(.system(size: 13))
-                        Text(AppLocalization.string("2. Turn on Screen Sharing."))
-                            .font(.system(size: 13))
-                        Text(AppLocalization.string("3. Use your Mac account, or enable password access for VNC viewers in Computer Settings."))
-                            .font(.system(size: 13))
-                        Text(AppLocalization.string("4. For connections across networks, run Tailscale on both devices."))
-                            .font(.system(size: 13))
-                    }
-                    .foregroundColor(.secondary)
-                    .padding(.vertical, 4)
+                Button {
+                    dismiss()
+                } label: {
+                    Text(AppLocalization.string("Done"))
+                        .frame(maxWidth: .infinity)
                 }
+                .buttonStyle(AetherPrimaryCapsuleButtonStyle(tokens: tokens))
             }
-            .formStyle(.grouped)
-            .navigationTitle(AppLocalization.string("Settings"))
-            #if canImport(UIKit)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(AppLocalization.string("Done")) {
-                        dismiss()
+            .padding(14)
+            .frame(width: 210)
+            .background(tokens.sidebarColor)
+            .overlay(alignment: .trailing) {
+                Rectangle().fill(tokens.panelBorderColor).frame(width: 0.8)
+            }
+
+            // Right Settings Detail Stage
+            ZStack {
+                tokens.stageColor
+                AetherLivingOpticsView(
+                    tokens: tokens,
+                    isHeroCard: false,
+                    motionEnabled: themeController.livingMotionEnabled
+                )
+
+                Group {
+                    switch selectedTab {
+                    case .appearance:
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 14) {
+                                HStack {
+                                    Text(AppLocalization.string("Appearance & Themes"))
+                                        .font(.system(size: 18, weight: .bold))
+                                        .foregroundStyle(tokens.inkPrimaryColor)
+                                    Spacer()
+                                    Button {
+                                        withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
+                                            themeController.resetToDefault()
+                                        }
+                                    } label: {
+                                        Text(AppLocalization.string("Restore Pure Default"))
+                                    }
+                                    .buttonStyle(AetherSecondaryCapsuleButtonStyle(tokens: tokens))
+                                }
+
+                                AetherAppearanceDeckView(controller: themeController)
+                                    .padding(16)
+                                    .background(tokens.panelColor.opacity(0.90), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                            .strokeBorder(tokens.panelBorderColor, lineWidth: 0.9)
+                                    )
+                            }
+                            .padding(20)
+                        }
+                    case .general:
+                        Form {
+                            languageAndSessionSections
+                        }
+                        .formStyle(.grouped)
+                        .scrollContentBackground(.hidden)
+                    case .syncAndNetwork:
+                        Form {
+                            ComputerSyncSettingsSection(service: viewModel.syncService)
+                            tailscaleSection
+                        }
+                        .formStyle(.grouped)
+                        .scrollContentBackground(.hidden)
+                    case .security:
+                        NavigationStack {
+                            Form {
+                                securityAndClipboardSections
+                            }
+                            .formStyle(.grouped)
+                            .scrollContentBackground(.hidden)
+                        }
                     }
                 }
             }
         }
-        #if os(macOS)
-        .frame(minWidth: 540, idealWidth: 560, minHeight: 520, idealHeight: 580)
+        .frame(width: 780, height: 645)
+        #else
+        NavigationStack {
+            Form {
+                Section(header: Text(AppLocalization.string("Appearance & Themes"))) {
+                    AetherAppearanceDeckView(controller: themeController)
+                }
+                languageAndSessionSections
+                ComputerSyncSettingsSection(service: viewModel.syncService)
+                securityAndClipboardSections
+                tailscaleSection
+            }
+            .formStyle(.grouped)
+            .navigationTitle(AppLocalization.string("Settings"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(AppLocalization.string("Done")) { dismiss() }
+                }
+            }
+        }
         #endif
+    }
+
+    @ViewBuilder
+    private var languageAndSessionSections: some View {
+        Section(header: Text(AppLocalization.string("Language"))) {
+            Picker(AppLocalization.string("App Language"), selection: $languageSettings.language) {
+                ForEach(AppLanguage.allCases) { language in
+                    Text(language.displayName).tag(language)
+                }
+            }
+            .accessibilityIdentifier("app-language")
+        }
+
+        Section(
+            header: Text(AppLocalization.string("Session Defaults")),
+            footer: Text(AppLocalization.string("Configure default control mode, display scaling, and window behavior for new remote sessions.")).formFooterStyle()
+        ) {
+            Toggle(AppLocalization.string("Start in Observe Only Mode"), isOn: $sessionPrefs.defaultObserveOnly)
+                .accessibilityIdentifier("prefs-default-observe")
+            Picker(AppLocalization.string("Default Scaling"), selection: $sessionPrefs.defaultScalingMode) {
+                ForEach(RemoteDevice.DisplayScalingMode.allCases, id: \.self) { mode in
+                    Text(AppLocalization.string(mode.rawValue)).tag(mode)
+                }
+            }
+            .accessibilityIdentifier("prefs-default-scaling")
+            Toggle(AppLocalization.string("Show Performance HUD"), isOn: $sessionPrefs.showPerformanceHUD)
+                .accessibilityIdentifier("prefs-show-hud")
+            #if os(macOS)
+            Toggle(AppLocalization.string("Auto-Hide Session Top Bar"), isOn: $sessionPrefs.autoHideSessionTopBar)
+                .accessibilityIdentifier("prefs-autohide-topbar")
+            Toggle(AppLocalization.string("Confirm Before Closing Active Session"), isOn: $sessionPrefs.confirmBeforeClosingActiveSession)
+                .accessibilityIdentifier("prefs-confirm-close")
+            Toggle(AppLocalization.string("Prefer Tabbed Session Windows"), isOn: $sessionPrefs.preferTabbedSessionWindows)
+                .accessibilityIdentifier("prefs-tabbed-windows")
+            #endif
+            Toggle(AppLocalization.string("Check Reachability on Launch"), isOn: $sessionPrefs.autoProbeReachabilityOnLaunch)
+                .accessibilityIdentifier("prefs-auto-probe")
+        }
+    }
+
+    @ViewBuilder
+    private var tailscaleSection: some View {
+        Section(
+            header: Text(AppLocalization.string("Tailscale API Credentials")),
+            footer: Text(AppLocalization.string("Generate an API Access Token or OAuth Client in your Tailscale Admin Console (Settings > Keys). This allows AetherScreens to automatically discover your online devices.")).formFooterStyle()
+        ) {
+            SecureField(AppLocalization.string("API Access Token (tskey-api-...)"), text: $viewModel.tailscaleApiKey)
+                .autocorrectionDisabled()
+                #if canImport(UIKit)
+                .textInputAutocapitalization(.never)
+                .keyboardType(.asciiCapable)
+                #endif
+            TextField(AppLocalization.string("Tailnet Name (Optional, e.g. example.com)"), text: $viewModel.tailnetName)
+                .autocorrectionDisabled()
+                #if canImport(UIKit)
+                .textInputAutocapitalization(.never)
+                .keyboardType(.URL)
+                #endif
+        }
+    }
+
+    @ViewBuilder
+    private var securityAndClipboardSections: some View {
+        Section(
+            header: Text(AppLocalization.string("Security & Privacy")),
+            footer: Text(AppLocalization.string("Require biometric authentication or passcode to unlock AetherScreens and protect saved computer credentials.")).formFooterStyle()
+        ) {
+            Toggle(AppLocalization.string("App Lock"), isOn: $appLockService.isLockEnabled)
+                .accessibilityIdentifier("app-lock-toggle")
+
+            if appLockService.isLockEnabled {
+                Picker(AppLocalization.string("Require Lock"), selection: $appLockService.autoLockInterval) {
+                    ForEach(AutoLockInterval.allCases) { interval in
+                        Text(AppLocalization.string(interval.titleKey)).tag(interval)
+                    }
+                }
+                .accessibilityIdentifier("app-lock-interval-picker")
+            }
+        }
+
+        Section(
+            header: Text(AppLocalization.string("Clipboard")),
+            footer: Text(AppLocalization.string("Automatically synchronize the clipboard between your local device and the remote computer during active sessions.")).formFooterStyle()
+        ) {
+            Toggle(
+                AppLocalization.string("Automatic Clipboard Sync"),
+                isOn: Binding(
+                    get: { UserDefaults.standard.object(forKey: SessionViewModel.autoClipboardSyncKey) as? Bool ?? true },
+                    set: { UserDefaults.standard.set($0, forKey: SessionViewModel.autoClipboardSyncKey) }
+                )
+            )
+            .accessibilityIdentifier("auto-clipboard-sync-toggle")
+        }
+
+        Section(header: Text(AppLocalization.string("Secure Connection"))) {
+            NavigationLink {
+                SSHKeyLibraryView(viewModel: viewModel)
+            } label: {
+                Label(AppLocalization.string("SSH Keys"), systemImage: "key")
+            }
+            .accessibilityIdentifier("ssh-key-library")
+        }
+
+        Section(header: Text(AppLocalization.string("About AetherScreens"))) {
+            Link(destination: URL(string: "https://aethernative.com/apps/aetherscreens/privacy/")!) {
+                Label(AppLocalization.string("Privacy Policy"), systemImage: "hand.raised")
+            }
+            .accessibilityIdentifier("app-privacy-policy")
+            Link(destination: URL(string: "https://aethernative.com/apps/aetherscreens/support/")!) {
+                Label(AppLocalization.string("Support"), systemImage: "questionmark.circle")
+            }
+            .accessibilityIdentifier("app-support")
+        }
     }
 }
 
@@ -1867,12 +2010,10 @@ private struct SSHKeyLibraryView: View {
 
     private func reload() {
         do {
-            // Finish vault work before animating the published list changes.
             let refreshed = try viewModel.managedSSHKeys()
             publishChange { keys = refreshed; errorMessage = nil }
             loaded = true
         } catch {
-            // Keep the last readable list visible while Retry is offered.
             show(error)
         }
     }

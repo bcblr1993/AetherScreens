@@ -327,7 +327,7 @@ private struct SessionWindowContent: View {
             close()
         })
             .environment(\.locale, languageSettings.locale)
-            .tint(.blue)
+            .aetherThemeRoot()
             .onChange(of: session.isObserveOnly) { _, _ in
                 SessionWindowManager.shared.refreshWindowMetadata(for: session)
             }

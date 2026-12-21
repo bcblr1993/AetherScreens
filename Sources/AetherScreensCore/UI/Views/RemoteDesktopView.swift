@@ -7,6 +7,7 @@ import UIKit
 /// Metal-backed remote desktop with native input, viewport controls and session diagnostics.
 public struct RemoteDesktopView: View {
     @ObservedObject private var languageSettings = AppLanguageSettings.shared
+    @Environment(\.aetherTheme) private var themeSnapshot
     @ObservedObject public var viewModel: SessionViewModel
     @ObservedObject private var displayManager: MultiDisplayManager
     @ObservedObject private var lockNotice: CurtainModeManager
@@ -123,7 +124,7 @@ public struct RemoteDesktopView: View {
                             }
                             Spacer()
                         }
-                        .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: topBarAutoHide.isRevealed)
+                        .animation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.86), value: topBarAutoHide.isRevealed)
                         if viewModel.isKeyboardVisible && !floatingDock && !carouselDock {
                             // Keep one view identity across rotation so expansion and focus survive.
                             MacKeyboardToolbar(viewModel: viewModel, showingCustomization: $showingKeyboardCustomization, usesSideDock: sideDock)
@@ -1151,24 +1152,29 @@ public struct RemoteDesktopView: View {
         .padding(.vertical, 7)
         .background(floatingTopBarBackground)
         .overlay {
-            Capsule().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.75)
+            Capsule().strokeBorder(hudTokens.chipBorderColor.opacity(0.75), lineWidth: 0.85)
         }
-        .shadow(color: .black.opacity(0.32), radius: 12, y: 4)
+        .shadow(color: .black.opacity(0.36), radius: 16, y: 5)
+        .frame(maxWidth: 880)
         .padding(.horizontal, 12)
+    }
+
+    private var hudTokens: AetherThemeTokens {
+        themeSnapshot.study.resolveTokens(position: themeSnapshot.spectrumPosition, isDark: true)
     }
 
     private var floatingTopBarBackground: some View {
         ZStack {
             Capsule().fill(.ultraThinMaterial)
-            Capsule().fill(Color.black.opacity(0.68))
+            Capsule().fill(hudTokens.panelColor.opacity(0.86))
         }
     }
 
     #if os(macOS)
     private var macObserveToggleButton: some View {
         let observing = viewModel.isObserveOnly
-        let fg: Color = observing ? .orange : .white
-        let bg: Color = observing ? .orange.opacity(0.22) : .clear
+        let fg: Color = .white
+        let bg: Color = observing ? hudTokens.ctaColor : .clear
         return Button {
             viewModel.isObserveOnly.toggle()
         } label: {
@@ -1181,7 +1187,7 @@ public struct RemoteDesktopView: View {
                 }
             }
             .foregroundStyle(fg)
-            .padding(.horizontal, observing ? 9 : 0)
+            .padding(.horizontal, observing ? 10 : 0)
             .frame(minWidth: 32, minHeight: 32)
             .background(bg, in: Capsule())
         }
