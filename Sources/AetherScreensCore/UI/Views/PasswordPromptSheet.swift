@@ -1,7 +1,9 @@
 import SwiftUI
 
-/// Elegant authentication modal prompting user for VNC credentials when connecting to a remote Mac.
+/// Clean authentication modal styled with the active Aether theme tokens.
 public struct PasswordPromptSheet: View {
+    @Environment(\.aetherTheme) private var themeSnapshot
+    @Environment(\.colorScheme) private var colorScheme
     @ObservedObject private var languageSettings = AppLanguageSettings.shared
     public let deviceName: String
     public let host: String
@@ -17,6 +19,10 @@ public struct PasswordPromptSheet: View {
     @State private var saveToKeychain: Bool = true
     private enum Field { case username, password }
     @FocusState private var focusedField: Field?
+
+    private var tokens: AetherThemeTokens {
+        themeSnapshot.tokens(for: colorScheme)
+    }
 
     public init(
         deviceName: String,
@@ -39,102 +45,143 @@ public struct PasswordPromptSheet: View {
     }
 
     public var body: some View {
-        VStack(spacing: 20) {
-            // Header
-            VStack(spacing: 8) {
-                ZStack {
-                    Circle()
-                        .fill(Color.accentColor.opacity(0.12))
-                        .frame(width: 56, height: 56)
-                    Image(systemName: "lock.shield.fill")
-                        .font(.system(size: 26))
-                        .foregroundColor(.accentColor)
-                }
-
-                Text(AppLocalization.string("Authentication Required"))
-                    .font(.system(size: 18, weight: .bold))
-
-                Text(requiresMacAccount ? AppLocalization.string("Enter your Mac account username and password") : (username == nil ? AppLocalization.format("Enter the VNC password for %@", deviceName) : AppLocalization.format("Enter the Mac account password for %@", username!)))
-                    .font(.system(size: 13))
-                    .foregroundColor(.secondary)
-                    .multilineTextAlignment(.center)
-                Text(host)
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(.tertiary)
-            }
-            .padding(.top, 8)
+        VStack(spacing: 18) {
+            headerSection
 
             if let err = errorMessage {
-                HStack(spacing: 6) {
-                    Image(systemName: "exclamationmark.circle.fill")
-                        .foregroundColor(.red)
-                    Text(AppLocalization.message(err))
-                        .font(.system(size: 12))
-                        .foregroundColor(.red)
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .background(Color.red.opacity(0.1))
-                .clipShape(RoundedRectangle(cornerRadius: 8))
+                errorBanner(err)
             }
 
-            // Input Fields
-            VStack(alignment: .leading, spacing: 12) {
-                if requiresMacAccount {
+            fieldsSection
+            actionButtons
+        }
+        .padding(24)
+        .frame(maxWidth: 420)
+        #if os(macOS)
+        .frame(minWidth: 376)
+        #endif
+        .background(tokens.stageColor)
+        .onAppear {
+            focusedField = requiresMacAccount ? .username : .password
+        }
+    }
+
+    private var headerSection: some View {
+        VStack(spacing: 8) {
+            ZStack {
+                Circle()
+                    .fill(tokens.ctaColor.opacity(0.14))
+                    .frame(width: 52, height: 52)
+                Image(systemName: "lock.shield.fill")
+                    .font(.system(size: 24))
+                    .foregroundStyle(tokens.ctaColor)
+            }
+
+            Text(AppLocalization.string("Authentication Required"))
+                .font(.system(size: 17, weight: .bold))
+                .foregroundStyle(tokens.inkPrimaryColor)
+
+            Text(promptSubtitle)
+                .font(.system(size: 12.5))
+                .foregroundStyle(tokens.inkMutedColor)
+                .multilineTextAlignment(.center)
+
+            Text(host)
+                .font(.system(size: 11, design: .monospaced))
+                .foregroundStyle(tokens.inkMutedColor.opacity(0.8))
+        }
+        .padding(.top, 4)
+    }
+
+    private var promptSubtitle: String {
+        if requiresMacAccount {
+            return AppLocalization.string("Enter your Mac account username and password")
+        }
+        if let username {
+            return AppLocalization.format("Enter the Mac account password for %@", username)
+        }
+        return AppLocalization.format("Enter the VNC password for %@", deviceName)
+    }
+
+    private var passwordLabel: String {
+        AppLocalization.string(username == nil && !requiresMacAccount ? "VNC Password" : "Mac Account Password")
+    }
+
+    private func errorBanner(_ message: String) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: "exclamationmark.circle.fill")
+                .foregroundStyle(Color.red)
+            Text(AppLocalization.message(message))
+                .font(.system(size: 12))
+                .foregroundStyle(Color.red)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.red.opacity(0.10), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+    }
+
+    private var fieldsSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if requiresMacAccount {
+                AetherFieldContainer(
+                    label: AppLocalization.string("Mac Account Username"),
+                    tokens: tokens,
+                    isEmphasized: focusedField == .username
+                ) {
                     TextField(AppLocalization.string("Mac Account Username"), text: $accountUsername)
-                        .textFieldStyle(.roundedBorder)
                         .focused($focusedField, equals: .username)
                         #if os(iOS)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         #endif
                 }
-                SecureField(AppLocalization.string(username == nil && !requiresMacAccount ? "VNC Password" : "Mac Account Password"), text: $password)
-                    .textFieldStyle(.roundedBorder)
-                    .font(.system(size: 14))
-                    .focused($focusedField, equals: .password)
-                    .onSubmit {
-                        if canSubmit {
-                            onSubmit(password, requiresMacAccount ? accountUsername : nil, canRememberPassword && saveToKeychain)
-                        }
-                    }
+            }
 
-                if canRememberPassword {
-                    Toggle(AppLocalization.string("Save password in Keychain"), isOn: $saveToKeychain)
-                    .font(.system(size: 13))
+            AetherFieldContainer(
+                label: passwordLabel,
+                tokens: tokens,
+                isEmphasized: focusedField == .password
+            ) {
+                SecureField(passwordLabel, text: $password)
+                    .focused($focusedField, equals: .password)
+                    .onSubmit(submitIfValid)
+            }
+
+            if canRememberPassword {
+                Toggle(AppLocalization.string("Save password in Keychain"), isOn: $saveToKeychain)
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(tokens.inkPrimaryColor)
                     #if os(macOS)
                     .toggleStyle(.checkbox)
                     #endif
-                }
             }
-            .padding(.horizontal, 8)
+        }
+    }
 
-            // Action Buttons
-            HStack(spacing: 12) {
-                Button(AppLocalization.string("Cancel"), role: .cancel) {
-                    onCancel()
-                }
-                .keyboardShortcut(.cancelAction)
-
-                Spacer()
-
-                Button(AppLocalization.string("Connect")) {
-                    onSubmit(password, requiresMacAccount ? accountUsername : nil, canRememberPassword && saveToKeychain)
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(!canSubmit)
-                .keyboardShortcut(.defaultAction)
+    private var actionButtons: some View {
+        HStack(spacing: 10) {
+            Button(AppLocalization.string("Cancel"), role: .cancel) {
+                onCancel()
             }
-            .padding(.top, 8)
+            .buttonStyle(AetherSecondaryCapsuleButtonStyle(tokens: tokens))
+            .keyboardShortcut(.cancelAction)
+
+            Spacer()
+
+            Button(AppLocalization.string("Connect")) {
+                submitIfValid()
+            }
+            .buttonStyle(AetherPrimaryCapsuleButtonStyle(tokens: tokens))
+            .disabled(!canSubmit)
+            .keyboardShortcut(.defaultAction)
         }
-        .padding(24)
-        .frame(maxWidth: 420)
-        #if os(macOS)
-        .frame(minWidth: 360)
-        #endif
-        .onAppear {
-            focusedField = requiresMacAccount ? .username : .password
-        }
+        .padding(.top, 4)
+    }
+
+    private func submitIfValid() {
+        guard canSubmit else { return }
+        onSubmit(password, requiresMacAccount ? accountUsername : nil, canRememberPassword && saveToKeychain)
     }
 
     private var canSubmit: Bool {

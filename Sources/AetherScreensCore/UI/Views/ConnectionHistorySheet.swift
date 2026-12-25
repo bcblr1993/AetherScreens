@@ -2,10 +2,16 @@ import SwiftUI
 
 /// Sheet displaying recent connection sessions, durations, protocols, and outcomes.
 public struct ConnectionHistorySheet: View {
+    @Environment(\.aetherTheme) private var themeSnapshot
+    @Environment(\.colorScheme) private var colorScheme
     @ObservedObject private var languageSettings = AppLanguageSettings.shared
     @ObservedObject private var store: ConnectionHistoryStore
     @Environment(\.dismiss) private var dismiss
     public let filterDevice: RemoteDevice?
+
+    private var tokens: AetherThemeTokens {
+        themeSnapshot.tokens(for: colorScheme)
+    }
 
     @MainActor
     public init(store: ConnectionHistoryStore? = nil, filterDevice: RemoteDevice? = nil) {
@@ -63,11 +69,12 @@ public struct ConnectionHistorySheet: View {
                                     if let secs = entry.durationSeconds {
                                         Text(Self.formatDuration(secs))
                                             .font(.system(size: 11, weight: .medium, design: .monospaced))
-                                            .foregroundStyle(.primary)
+                                            .monospacedDigit()
+                                            .foregroundStyle(tokens.inkPrimaryColor)
                                     } else {
                                         Text(AppLocalization.string(entry.outcome.rawValue))
                                             .font(.system(size: 11, weight: .medium))
-                                            .foregroundStyle(.secondary)
+                                            .foregroundStyle(tokens.inkMutedColor)
                                     }
                                 }
                             }
@@ -92,6 +99,7 @@ public struct ConnectionHistorySheet: View {
                     Button(AppLocalization.string("Done")) {
                         dismiss()
                     }
+                    .buttonStyle(AetherPrimaryCapsuleButtonStyle(tokens: tokens))
                 }
             }
         }

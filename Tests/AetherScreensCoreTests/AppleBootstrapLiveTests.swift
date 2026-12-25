@@ -127,6 +127,7 @@ final class AppleBootstrapLiveTests: XCTestCase {
                         switch content {
                         case .empty: print("Apple clipboard probe: archive decoded, empty")
                         case .text(let text): print("Apple clipboard probe: archive decoded, text bytes \(text.utf8.count)")
+                        case .files(let paths, _): print("Apple clipboard probe: archive decoded, files \(paths.count)")
                         case .unsupported: print("Apple clipboard probe: archive decoded, unsupported flavor")
                         case .promise: throw ProbeFailure.unexpectedReply
                         }

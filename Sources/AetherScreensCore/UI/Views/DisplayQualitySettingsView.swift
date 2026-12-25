@@ -1,14 +1,20 @@
 import SwiftUI
 
 struct DisplayQualitySettingsView: View {
+    @Environment(\.aetherTheme) private var themeSnapshot
+    @Environment(\.colorScheme) private var colorScheme
     @ObservedObject var viewModel: SessionViewModel
     @Environment(\.dismiss) private var dismiss
+
+    private var tokens: AetherThemeTokens {
+        themeSnapshot.tokens(for: colorScheme)
+    }
 
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 18) {
+                    VStack(alignment: .leading, spacing: 16) {
                         headerView
 
                         if viewModel.isRDP {
@@ -17,10 +23,9 @@ struct DisplayQualitySettingsView: View {
                             vncDisplaySettingsSection
                         }
                     }
-                    .padding(20)
+                    .padding(22)
                 }
-
-                Divider()
+                .background(tokens.stageColor)
 
                 HStack {
                     Spacer()
@@ -28,16 +33,15 @@ struct DisplayQualitySettingsView: View {
                         dismiss()
                     }
                     .keyboardShortcut(.defaultAction)
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.regular)
+                    .buttonStyle(AetherPrimaryCapsuleButtonStyle(tokens: tokens))
                 }
-                .padding(.horizontal, 20)
-                .padding(.vertical, 14)
-                .background(.regularMaterial)
+                .padding(.horizontal, 22)
+                .padding(.vertical, 12)
+                .background(tokens.panelColor)
+                .overlay(alignment: .top) {
+                    Rectangle().fill(tokens.panelBorderColor).frame(height: 0.75)
+                }
             }
-            #if os(macOS)
-            .background(Color(nsColor: .windowBackgroundColor))
-            #endif
             .frame(minWidth: 440, idealWidth: 460, maxWidth: 500)
             .navigationTitle(AppLocalization.string("Display Quality"))
             #if canImport(UIKit)
@@ -47,72 +51,80 @@ struct DisplayQualitySettingsView: View {
     }
 
     private var headerView: some View {
-        HStack(spacing: 14) {
+        HStack(spacing: 12) {
             ZStack {
                 Circle()
-                    .fill(Color.accentColor.opacity(0.12))
-                    .frame(width: 44, height: 44)
+                    .fill(tokens.ctaColor.opacity(0.14))
+                    .frame(width: 40, height: 40)
                 Image(systemName: viewModel.isRDP ? "display.2" : "photo.stack")
-                    .font(.system(size: 20, weight: .semibold))
-                    .foregroundStyle(Color.accentColor)
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(tokens.ctaColor)
             }
 
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 2) {
                 Text(AppLocalization.string("Display Quality & Resolution"))
-                    .font(.headline)
+                    .font(.system(size: 16, weight: .bold))
+                    .foregroundStyle(tokens.inkPrimaryColor)
                 Text(viewModel.isRDP
                      ? AppLocalization.string("Windows Remote Desktop (RDP · 32-bit True Color)")
                      : AppLocalization.string("Apple Screen Sharing / VNC Session"))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 12))
+                    .foregroundStyle(tokens.inkMutedColor)
             }
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, 2)
     }
 
     private var rdpDisplaySettingsSection: some View {
-        VStack(spacing: 14) {
-            // Resolution and Color status card
+        VStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
                     Label(AppLocalization.string("Current Resolution"), systemImage: "aspectratio")
-                        .font(.subheadline.weight(.semibold))
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(tokens.inkPrimaryColor)
                     Spacer()
                     let width = Int(viewModel.remoteDesktopSize.width > 0 ? viewModel.remoteDesktopSize.width : CGFloat(viewModel.rdpClient?.framebuffer.width ?? 0))
                     let height = Int(viewModel.remoteDesktopSize.height > 0 ? viewModel.remoteDesktopSize.height : CGFloat(viewModel.rdpClient?.framebuffer.height ?? 0))
                     Text("\(width) × \(height)")
-                        .font(.subheadline.monospacedDigit().weight(.medium))
-                        .foregroundStyle(.secondary)
+                        .font(.system(size: 12.5, weight: .medium).monospacedDigit())
+                        .foregroundStyle(tokens.inkMutedColor)
                 }
 
-                Divider()
+                Rectangle().fill(tokens.panelBorderColor).frame(height: 0.75)
 
                 HStack {
                     Label(AppLocalization.string("Color Depth"), systemImage: "paintpalette")
-                        .font(.subheadline)
+                        .font(.system(size: 13))
+                        .foregroundStyle(tokens.inkPrimaryColor)
                     Spacer()
                     Text(AppLocalization.string("32-bit True Color (Hardware Accelerated)"))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .font(.system(size: 12))
+                        .foregroundStyle(tokens.inkMutedColor)
                 }
             }
             .padding(14)
-            .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 12))
+            .background(tokens.panelColor, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(tokens.panelBorderColor, lineWidth: 0.85)
+            )
 
-            // Scaling & Zoom card
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
                     Label(AppLocalization.string("Scaling & Zoom"), systemImage: "arrow.up.left.and.down.right.magnifyingglass")
-                        .font(.subheadline.weight(.semibold))
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(tokens.inkPrimaryColor)
                     Spacer()
                     Text("\(Int(round(viewModel.zoomScale * 100)))%")
-                        .font(.caption.monospacedDigit().weight(.semibold))
-                        .padding(.horizontal, 8)
+                        .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(tokens.ctaColor)
+                        .padding(.horizontal, 9)
                         .padding(.vertical, 3)
-                        .background(Color.accentColor.opacity(0.15), in: Capsule())
+                        .background(tokens.ctaColor.opacity(0.14), in: Capsule())
                 }
 
                 HStack(spacing: 10) {
+                    let isFit = abs(viewModel.zoomScale - 1.0) < 0.01
                     Button {
                         viewModel.zoomScale = 1.0
                         viewModel.viewOffset = .zero
@@ -124,9 +136,9 @@ struct DisplayQualitySettingsView: View {
                         }
                         .frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(.bordered)
-                    .tint(viewModel.zoomScale == 1.0 ? .accentColor : .secondary)
+                    .buttonStyle(isFit ? AnyButtonStyle(AetherPrimaryCapsuleButtonStyle(tokens: tokens)) : AnyButtonStyle(AetherSecondaryCapsuleButtonStyle(tokens: tokens)))
 
+                    let isActual = abs(viewModel.zoomScale - viewModel.actualSizeZoomScale) < 0.01
                     Button {
                         viewModel.zoomScale = viewModel.actualSizeZoomScale
                     } label: {
@@ -136,22 +148,24 @@ struct DisplayQualitySettingsView: View {
                         }
                         .frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(.bordered)
-                    .tint(abs(viewModel.zoomScale - viewModel.actualSizeZoomScale) < 0.01 ? .accentColor : .secondary)
+                    .buttonStyle(isActual ? AnyButtonStyle(AetherPrimaryCapsuleButtonStyle(tokens: tokens)) : AnyButtonStyle(AetherSecondaryCapsuleButtonStyle(tokens: tokens)))
                 }
 
                 Text(AppLocalization.string("Fit to Window scales the remote desktop to fill your screen. Actual Size renders 1:1 pixel for pixel."))
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 11))
+                    .foregroundStyle(tokens.inkMutedColor)
             }
             .padding(14)
-            .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 12))
+            .background(tokens.panelColor, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(tokens.panelBorderColor, lineWidth: 0.85)
+            )
         }
     }
 
     private var vncDisplaySettingsSection: some View {
-        VStack(spacing: 14) {
-            // Automatic compression
+        VStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 8) {
                 Toggle(isOn: Binding(
                     get: { viewModel.automaticDisplayQuality && !viewModel.client.isNativeDisplaySession },
@@ -159,23 +173,29 @@ struct DisplayQualitySettingsView: View {
                 )) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(AppLocalization.string("Automatic Compression"))
-                            .font(.subheadline.weight(.medium))
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(tokens.inkPrimaryColor)
                         Text(AppLocalization.string("Adjusts compression automatically based on network speed."))
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
+                            .font(.system(size: 11))
+                            .foregroundStyle(tokens.inkMutedColor)
                     }
                 }
                 .accessibilityIdentifier("automatic-display-quality")
                 .disabled(!viewModel.isForegroundSession || viewModel.client.isNativeDisplaySession)
             }
             .padding(14)
-            .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 12))
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(tokens.panelColor, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(tokens.panelBorderColor, lineWidth: 0.85)
+            )
 
-            // Colors
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
                     Text(AppLocalization.string("Colors"))
-                        .font(.subheadline.weight(.medium))
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(tokens.inkPrimaryColor)
                     Spacer()
                     Picker("", selection: Binding(
                         get: { viewModel.displayColorDepth },
@@ -190,11 +210,25 @@ struct DisplayQualitySettingsView: View {
                 }
 
                 Text(AppLocalization.string("Reduced colors use less network data but may show subtle color banding. Changing this setting will reconnect."))
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 11))
+                    .foregroundStyle(tokens.inkMutedColor)
             }
             .padding(14)
-            .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 12))
+            .background(tokens.panelColor, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(tokens.panelBorderColor, lineWidth: 0.85)
+            )
         }
+    }
+}
+
+private struct AnyButtonStyle: ButtonStyle {
+    private let _makeBody: (Configuration) -> AnyView
+    init<S: ButtonStyle>(_ style: S) {
+        _makeBody = { AnyView(style.makeBody(configuration: $0)) }
+    }
+    func makeBody(configuration: Configuration) -> some View {
+        _makeBody(configuration)
     }
 }

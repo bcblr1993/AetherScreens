@@ -2,12 +2,18 @@ import SwiftUI
 
 /// Sheet for assigning or removing a tag across multiple saved computers at once.
 public struct BulkTagSheet: View {
+    @Environment(\.aetherTheme) private var themeSnapshot
+    @Environment(\.colorScheme) private var colorScheme
     @ObservedObject private var languageSettings = AppLanguageSettings.shared
     @ObservedObject public var viewModel: DeviceListViewModel
     @Environment(\.dismiss) private var dismiss
 
     @State private var tagText: String = ""
     @State private var selectedIDs: Set<UUID> = []
+
+    private var tokens: AetherThemeTokens {
+        themeSnapshot.tokens(for: colorScheme)
+    }
 
     public init(viewModel: DeviceListViewModel) {
         self.viewModel = viewModel
@@ -89,7 +95,7 @@ public struct BulkTagSheet: View {
                             viewModel.statusNotice = AppLocalization.format("Updated tags on %d computer(s)", count)
                             dismiss()
                         }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(AetherPrimaryCapsuleButtonStyle(tokens: tokens))
                         .disabled(trimmedTag.isEmpty || selectedIDs.isEmpty)
 
                         Button(AppLocalization.string("Remove Tag"), role: .destructive) {
@@ -97,7 +103,7 @@ public struct BulkTagSheet: View {
                             viewModel.statusNotice = AppLocalization.format("Updated tags on %d computer(s)", count)
                             dismiss()
                         }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(AetherSecondaryCapsuleButtonStyle(tokens: tokens))
                         .disabled(trimmedTag.isEmpty || selectedIDs.isEmpty)
                     }
                 }

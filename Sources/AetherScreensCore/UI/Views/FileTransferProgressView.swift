@@ -3,8 +3,10 @@ import SwiftUI
 import AppKit
 #endif
 
-/// Session task presentation. No task is created by rendering this view.
+/// Session task presentation styled to match the floating Aether HUD capsule.
 struct FileTransferProgressView: View {
+    @Environment(\.aetherTheme) private var themeSnapshot
+    @Environment(\.colorScheme) private var colorScheme
     @ObservedObject var store: FileTransferTaskStore
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     #if canImport(UIKit)
@@ -16,6 +18,10 @@ struct FileTransferProgressView: View {
     @State private var shareSelection: ShareSelection?
     #endif
 
+    private var tokens: AetherThemeTokens {
+        themeSnapshot.tokens(for: colorScheme)
+    }
+
     var body: some View {
         if !visibleJobs.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
@@ -24,9 +30,10 @@ struct FileTransferProgressView: View {
                         HStack(spacing: 8) {
                             Image(systemName: job.direction == .upload ? "arrow.up.circle.fill" : "arrow.down.circle.fill")
                                 .font(.system(size: 14, weight: .semibold))
-                                .foregroundStyle(Color.accentColor)
+                                .foregroundStyle(tokens.ctaColor)
                             Text(store.displayFilename(for: job))
-                                .font(.caption.weight(.semibold))
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(tokens.inkPrimaryColor)
                                 .lineLimit(1)
                                 .truncationMode(.middle)
                             Spacer(minLength: 4)
@@ -49,17 +56,18 @@ struct FileTransferProgressView: View {
                             } else {
                                 ProgressView(value: job.fractionCompleted)
                                     .controlSize(.small)
+                                    .tint(tokens.ctaColor)
                             }
                         }
 
                         HStack {
                             Text(status(job))
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
+                                .font(.system(size: 11))
+                                .foregroundStyle(tokens.inkMutedColor)
                             Spacer(minLength: 4)
                             Text(byteProgress(job))
-                                .font(.caption2.monospacedDigit())
-                                .foregroundStyle(.secondary)
+                                .font(.system(size: 11).monospacedDigit())
+                                .foregroundStyle(tokens.inkMutedColor)
                                 .accessibilityIdentifier("file-transfer-bytes-\(job.id)")
                         }
 
@@ -71,10 +79,9 @@ struct FileTransferProgressView: View {
                                 NSWorkspace.shared.activateFileViewerSelecting([saved.url])
                             } label: {
                                 Label(AppLocalization.string("Show in Finder"), systemImage: "folder")
-                                    .font(.caption2)
+                                    .font(.system(size: 11, weight: .medium))
                             }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
+                            .buttonStyle(AetherSecondaryCapsuleButtonStyle(tokens: tokens))
                             .accessibilityIdentifier("file-transfer-reveal-\(job.id)")
                         }
                         #elseif canImport(UIKit)
@@ -103,16 +110,18 @@ struct FileTransferProgressView: View {
                         }
                         #endif
                     }
-                    .padding(8)
-                    .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
+                    .padding(10)
+                    .background(tokens.panelColor.opacity(0.92), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(tokens.panelBorderColor, lineWidth: 0.85)
+                    )
+                    .shadow(color: .black.opacity(0.18), radius: 10, x: 0, y: 4)
                     .id(job.id)
                     .transition(.opacity)
                 }
             }
-            .padding(10)
-            .frame(width: 260)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
-            .shadow(color: .black.opacity(0.12), radius: 6, x: 0, y: 2)
+            .frame(width: 276)
             .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: visibleJobs.map(\.id))
         }
     }
@@ -131,10 +140,12 @@ struct FileTransferProgressView: View {
 
     private func transferAction(_ symbol: String) -> some View {
         Image(systemName: symbol)
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(tokens.inkMutedColor)
             #if canImport(UIKit)
             .frame(width: 44, height: 44)
             #else
-            .frame(width: 24, height: 24)
+            .frame(width: 22, height: 22)
             #endif
             .contentShape(Rectangle())
     }

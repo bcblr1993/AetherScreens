@@ -25,7 +25,7 @@ public struct RemoteDesktopView: View {
     @State private var showingKeyboardCustomization = false
     @State private var showingDisplayQuality = false
     @State private var showingFileUpload = false
-    @State private var droppedUploadURL: URL?
+    @State private var droppedUploadURLs: [URL] = []
     @State private var isUploadDropTargeted = false
     @State private var showingFileDownload = false
     @State private var showingQuickSnippets = false
@@ -316,8 +316,8 @@ public struct RemoteDesktopView: View {
         .sheet(isPresented: $showingDisplayQuality) {
             DisplayQualitySettingsView(viewModel: viewModel)
         }
-        .sheet(isPresented: $showingFileUpload, onDismiss: { droppedUploadURL = nil }) {
-            FileUploadSheet(viewModel: viewModel, initialURL: droppedUploadURL)
+        .sheet(isPresented: $showingFileUpload, onDismiss: { droppedUploadURLs = [] }) {
+            FileUploadSheet(viewModel: viewModel, initialURLs: droppedUploadURLs)
         }
         .sheet(isPresented: $showingFileDownload) {
             FileDownloadSheet(viewModel: viewModel)
@@ -374,6 +374,7 @@ public struct RemoteDesktopView: View {
                     width: geometry.size.width, height: geometry.size.height),
                 isPanning: viewModel.isPanningViewport,
                 isRDP: viewModel.isRDP,
+                mapCtrlCopyPasteOnMac: sessionPrefs.mapCtrlCopyPasteOnMac,
                 onPan: { dx, dy in
                     viewModel.panViewport(dx: dx, dy: dy, limitX: limitX, limitY: limitY)
                 },
@@ -503,11 +504,9 @@ public struct RemoteDesktopView: View {
             if viewModel.isRDP {
                 viewModel.transferDroppedFilesToRDP(urls: validURLs, at: location, in: geometry.size)
             } else {
-                if let first = validURLs.first {
-                    droppedUploadURL = first
-                    viewModel.fileUploadNotice = nil
-                    showingFileUpload = true
-                }
+                droppedUploadURLs = validURLs
+                viewModel.fileUploadNotice = nil
+                showingFileUpload = true
             }
             return true
         }, isTargeted: { isUploadDropTargeted = $0 })
@@ -608,8 +607,8 @@ public struct RemoteDesktopView: View {
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(viewModel.downloadedRemoteFiles.count == 1
-                     ? String(format: AppLocalization.string("File \"%@\" ready from Windows"), viewModel.downloadedRemoteFiles[0].lastPathComponent)
-                     : String(format: AppLocalization.string("%d files ready from Windows"), viewModel.downloadedRemoteFiles.count))
+                     ? AppLocalization.format("File \"%@\" ready from %@", viewModel.downloadedRemoteFiles[0].lastPathComponent, viewModel.device.name)
+                     : AppLocalization.format("%d files ready from %@", viewModel.downloadedRemoteFiles.count, viewModel.device.name))
                     .font(.caption.weight(.semibold))
 
                 Text(AppLocalization.string("Drag badge to Mac Finder/Desktop, or press ⌘V"))
@@ -869,6 +868,48 @@ public struct RemoteDesktopView: View {
             #if os(macOS)
             macObserveToggleButton
 
+            Menu {
+                Button {
+                    droppedUploadURLs = []
+                    viewModel.fileUploadNotice = nil
+                    showingFileUpload = true
+                } label: {
+                    Label(AppLocalization.string("Send File or Folder"), systemImage: "doc.badge.arrow.up")
+                }
+                .disabled(!viewModel.canStartFileUpload)
+
+                Button {
+                    viewModel.fileDownloadNotice = nil
+                    showingFileDownload = true
+                } label: {
+                    Label(AppLocalization.string("Receive File or Folder"), systemImage: "arrow.down.doc")
+                }
+                .disabled(!viewModel.canStartFileDownload)
+
+                if !viewModel.downloadedRemoteFiles.isEmpty {
+                    Button {
+                        viewModel.revealDownloadedFiles()
+                    } label: {
+                        Label(AppLocalization.string("Show Received Files in Finder"), systemImage: "folder")
+                    }
+                }
+
+                Divider()
+
+                Toggle(AppLocalization.string("Auto Clipboard & File Sync"), isOn: $viewModel.isAutoClipboardSyncEnabled)
+                if !viewModel.isRDP {
+                    Toggle(AppLocalization.string("Use Ctrl+C / Ctrl+V on Mac"), isOn: $sessionPrefs.mapCtrlCopyPasteOnMac)
+                }
+            } label: {
+                controlIcon("arrow.up.arrow.down")
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .tint(.white)
+            .fixedSize()
+            .help(AppLocalization.string("File Transfer & Clipboard Sync"))
+            .accessibilityLabel(AppLocalization.string("File Transfer & Clipboard Sync"))
+
             quickActionsMenu
                 .labelStyle(.iconOnly)
                 .menuStyle(.borderlessButton)
@@ -990,7 +1031,7 @@ public struct RemoteDesktopView: View {
                     }
                     Divider()
                 }
-                Button { droppedUploadURL = nil; viewModel.fileUploadNotice = nil; showingFileUpload = true } label: {
+                Button { droppedUploadURLs = []; viewModel.fileUploadNotice = nil; showingFileUpload = true } label: {
                     Label(AppLocalization.string("Send File or Folder"), systemImage: "doc.badge.arrow.up")
                 }
                 .disabled(!viewModel.canStartFileUpload)
@@ -1155,7 +1196,7 @@ public struct RemoteDesktopView: View {
             Capsule().strokeBorder(hudTokens.chipBorderColor.opacity(0.75), lineWidth: 0.85)
         }
         .shadow(color: .black.opacity(0.36), radius: 16, y: 5)
-        .frame(maxWidth: 880)
+        .frame(maxWidth: 920)
         .padding(.horizontal, 12)
     }
 

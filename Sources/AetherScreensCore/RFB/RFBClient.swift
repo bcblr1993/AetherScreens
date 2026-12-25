@@ -34,6 +34,7 @@ public final class RFBClient: @unchecked Sendable {
     public var onFrameUpdated: (@Sendable () -> Void)?
     public var onDisplayLayoutReceived: (@Sendable (RFBDisplayLayout?) -> Void)?
     public var onClipboardReceived: (@Sendable (String) -> Void)?
+    public var onRemoteFileClipboardReceived: (@Sendable ([String]) -> Void)?
     // Internal hook identifies vendor-wire acceptance separately from standard Cursor.
     var onNativeUpdateRequested: (@Sendable (Bool) -> Void)?
     var onNativeLayoutPayload: (@Sendable (Data) -> Void)?
@@ -70,7 +71,7 @@ public final class RFBClient: @unchecked Sendable {
     private var pendingTransferReport: NWConnection.PendingDataTransferReport?
     private var lastTransferReportTime: TimeInterval = 0
     private let queue = DispatchQueue(label: "com.aethernative.aetherscreens.rfbclient", qos: .userInteractive)
-    private var readBuffer = Data()
+    private var readBuffer = ByteReadBuffer()
     private var synchronousReadDepth = 0
     private var hasCompletedFramebufferUpdate = false
     private var hasReceivedPixelUpdate = false
@@ -106,7 +107,7 @@ public final class RFBClient: @unchecked Sendable {
     private let experimentalApplePhysicalSize: (width: Float, height: Float)?
     private var appleWrapKey: Data?
     private var appleRecordCodec: AppleRFBRecordLayer?
-    private var decryptedReadBuffer = Data()
+    private var decryptedReadBuffer = ByteReadBuffer()
     private var firstFrameDeadline: NativeFirstFrameDeadline?
     private var appleClipboard = false
     private var appleFileCopyReceiver: AppleFileCopyReceiveWorker?
@@ -186,7 +187,7 @@ public final class RFBClient: @unchecked Sendable {
             state = .failed("SSH forwarding is not ready")
             return
         }
-        readBuffer.removeAll()
+        readBuffer.clear()
         hasCompletedFramebufferUpdate = false
         hasReceivedPixelUpdate = false
         extendedClipboard = false
@@ -287,7 +288,7 @@ public final class RFBClient: @unchecked Sendable {
         appleRecordCodec?.close()
         appleRecordCodec = nil
         appleWrapKey = nil
-        decryptedReadBuffer.removeAll(keepingCapacity: false)
+        decryptedReadBuffer.clear(keepingCapacity: false)
         firstFrameDeadline = nil
         inputLock.unlock()
         AppLogger.shared.info("Disconnecting session with \(host)", category: "Network")
@@ -295,7 +296,7 @@ public final class RFBClient: @unchecked Sendable {
         let previous = connection
         connection = nil
         closingConnection = nil
-        readBuffer.removeAll(keepingCapacity: false)
+        readBuffer.clear(keepingCapacity: false)
         appleClipboardReadID = nil
         // Invalidate callbacks before cancellation can deliver a terminal receive.
         previous?.cancel()
@@ -1287,6 +1288,14 @@ public final class RFBClient: @unchecked Sendable {
         sendData(AppleClipboardControl.request())
     }
 
+    /// Request the latest remote macOS clipboard archive (0x0b) if Apple Clipboard is active.
+    public func requestRemoteClipboardRefresh() {
+        queue.async { [weak self] in
+            guard let self, self.state == .connected, self.appleClipboard else { return }
+            self.requestAppleClipboard()
+        }
+    }
+
     private func handleAppleClipboardStatus() {
         guard let source = connection else { return }
         beginAppleClipboardRead(connection: source)
@@ -1335,6 +1344,12 @@ public final class RFBClient: @unchecked Sendable {
                         self.appleClipboardRefetchRequested = false
                         switch result {
                         case .text(let text): self.onClipboardReceived?(text)
+                        case .files(let paths, let fallbackText):
+                            if let onFiles = self.onRemoteFileClipboardReceived {
+                                onFiles(paths)
+                            } else if let fallbackText {
+                                self.onClipboardReceived?(fallbackText)
+                            }
                         case .empty: self.onClipboardReceived?("")
                         case .unsupported, .promise: break
                         }
@@ -1644,6 +1659,28 @@ public final class RFBClient: @unchecked Sendable {
         return true
     }
 
+    /// Synchronous fast-path used strictly right before a user-triggered Cmd+V / Ctrl+V
+    /// paste so the clipboard archive is guaranteed to precede the keystroke on the socket.
+    @discardableResult
+    func sendCutTextImmediatelyBeforePaste(_ text: String) -> Bool {
+        inputLock.lock()
+        defer { inputLock.unlock() }
+        guard inputEnabled, state == .connected else { return false }
+        if appleClipboard, let current = connection {
+            let normalized = RFBEncoder.clipboardText(text, extended: false)
+            guard normalized.utf8.count <= 65_536,
+                  let packet = try? AppleClipboardArchive.encode(text: normalized) else {
+                return sendCutText(text)
+            }
+            appleClipboardSendPending = nil
+            appleClipboardSendGeneration = UUID()
+            guard connection === current else { return false }
+            sendData(packet)
+            return true
+        }
+        return sendCutText(text)
+    }
+
     // MARK: - Socket Helpers
 
     /// The owner calls this only after session negotiation. Installing a
@@ -1842,9 +1879,7 @@ public final class RFBClient: @unchecked Sendable {
             readRawExact(count, trackPixelPayload: trackPixelPayload, completion: completion)
             return
         }
-        if decryptedReadBuffer.count >= count {
-            let result = Data(decryptedReadBuffer.prefix(count))
-            decryptedReadBuffer.removeFirst(count)
+        if let result = decryptedReadBuffer.readPrefixIfAvailable(count) {
             if synchronousReadDepth >= 32 {
                 let captured = connection
                 queue.async { [weak self] in
@@ -1898,9 +1933,7 @@ public final class RFBClient: @unchecked Sendable {
 
     private func readRawExact(_ count: Int, trackPixelPayload: Bool = false, completion: @escaping @Sendable (Data?) -> Void) {
         // First check if readBuffer already contains enough bytes
-        if readBuffer.count >= count {
-            let chunk = Data(readBuffer.prefix(count))
-            readBuffer.removeSubrange(0..<count)
+        if let chunk = readBuffer.readPrefixIfAvailable(count) {
             if synchronousReadDepth >= 32 {
                 let captured = connection
                 queue.async { [weak self] in
@@ -1957,10 +1990,8 @@ public final class RFBClient: @unchecked Sendable {
                 return
             }
 
-            if self.readBuffer.count >= count {
-                let chunk = self.readBuffer.prefix(count)
-                self.readBuffer.removeSubrange(0..<count)
-                completion(Data(chunk))
+            if let chunk = self.readBuffer.readPrefixIfAvailable(count) {
+                completion(chunk)
             } else if isComplete {
                 self.handleFailure(Self.closedConnectionMessage(
                     received: self.readBuffer.count, expected: count, state: self.state
@@ -2054,7 +2085,7 @@ public final class RFBClient: @unchecked Sendable {
         appleRecordCodec?.close()
         appleRecordCodec = nil
         appleWrapKey = nil
-        decryptedReadBuffer.removeAll(keepingCapacity: false)
+        decryptedReadBuffer.clear(keepingCapacity: false)
         firstFrameDeadline = nil
         inputLock.unlock()
         AppLogger.shared.error("Session failed: \(message)", category: "RFB")
@@ -2062,7 +2093,7 @@ public final class RFBClient: @unchecked Sendable {
         let previous = connection
         connection = nil
         closingConnection = nil
-        readBuffer.removeAll(keepingCapacity: false)
+        readBuffer.clear(keepingCapacity: false)
         appleClipboardReadID = nil
         previous?.cancel()
         // A failure observer may reconnect synchronously. Teardown must finish
@@ -2087,5 +2118,78 @@ private final class RFBFrameDecoders: @unchecked Sendable {
     init(colorDepth: RFBColorDepth = .fullColor) {
         self.colorDepth = colorDepth
         zrle = ZRLEDecoder(colorDepth: colorDepth)
+    }
+}
+
+/// Thread-safe O(1) amortized byte queue avoiding repeated O(N) memmove on small RFB header reads.
+private final class ByteReadBuffer: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage = Data()
+    private var readOffset = 0
+
+    var count: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return max(0, storage.count - readOffset)
+    }
+
+    var isEmpty: Bool { count == 0 }
+
+    func append(_ data: Data) {
+        guard !data.isEmpty else { return }
+        lock.lock()
+        defer { lock.unlock() }
+        if readOffset >= storage.count {
+            storage.removeAll(keepingCapacity: true)
+            readOffset = 0
+        }
+        storage.append(data)
+    }
+
+    func readPrefix(_ n: Int) -> Data {
+        guard n > 0 else { return Data() }
+        lock.lock()
+        defer { lock.unlock() }
+        let available = max(0, storage.count - readOffset)
+        let take = min(n, available)
+        guard take > 0 else { return Data() }
+        let start = storage.startIndex + readOffset
+        let end = start + take
+        let slice = Data(storage[start..<end])
+        readOffset += take
+        if readOffset >= storage.count {
+            storage.removeAll(keepingCapacity: true)
+            readOffset = 0
+        } else if readOffset >= 65_536 && readOffset * 2 >= storage.count {
+            storage.removeFirst(readOffset)
+            readOffset = 0
+        }
+        return slice
+    }
+
+    func readPrefixIfAvailable(_ n: Int) -> Data? {
+        guard n > 0 else { return Data() }
+        lock.lock()
+        defer { lock.unlock() }
+        guard storage.count - readOffset >= n else { return nil }
+        let start = storage.startIndex + readOffset
+        let end = start + n
+        let slice = Data(storage[start..<end])
+        readOffset += n
+        if readOffset >= storage.count {
+            storage.removeAll(keepingCapacity: true)
+            readOffset = 0
+        } else if readOffset >= 65_536 && readOffset * 2 >= storage.count {
+            storage.removeFirst(readOffset)
+            readOffset = 0
+        }
+        return slice
+    }
+
+    func clear(keepingCapacity: Bool = false) {
+        lock.lock()
+        defer { lock.unlock() }
+        storage.removeAll(keepingCapacity: keepingCapacity)
+        readOffset = 0
     }
 }

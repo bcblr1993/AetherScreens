@@ -2,58 +2,79 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct FileUploadSheet: View {
+    @Environment(\.aetherTheme) private var themeSnapshot
+    @Environment(\.colorScheme) private var colorScheme
     @ObservedObject var viewModel: SessionViewModel
     @Environment(\.dismiss) private var dismiss
     @State private var selectingFile = false
-    @State private var selectedURL: URL?
+    @State private var selectedURLs: [URL]
     @State private var destination = "~/Desktop"
     @FocusState private var destinationFocused: Bool
     @State private var isTargetedForDrop = false
 
+    private var tokens: AetherThemeTokens {
+        themeSnapshot.tokens(for: colorScheme)
+    }
+
     init(viewModel: SessionViewModel, initialURL: URL? = nil) {
         self.viewModel = viewModel
-        _selectedURL = State(initialValue: initialURL)
+        _selectedURLs = State(initialValue: initialURL.map { [$0] } ?? [])
+    }
+
+    init(viewModel: SessionViewModel, initialURLs: [URL]) {
+        self.viewModel = viewModel
+        _selectedURLs = State(initialValue: initialURLs.filter(\.isFileURL))
     }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                Text(AppLocalization.string("Send File or Folder"))
-                    .font(.title2.bold())
-                Text(viewModel.device.name).font(.subheadline).foregroundStyle(.secondary)
+                headerView
                 filePickerCard
+
                 if viewModel.isRDP {
                     VStack(alignment: .leading, spacing: 6) {
                         HStack(spacing: 6) {
                             Image(systemName: "window.casement")
-                                .foregroundStyle(.blue)
+                                .foregroundStyle(tokens.ctaColor)
                             Text(AppLocalization.string("Windows File Transfer"))
-                                .font(.subheadline.bold())
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .foregroundStyle(tokens.inkPrimaryColor)
                         }
                         Text(AppLocalization.string("Selected files will be directly transferred to the active Windows window or Desktop."))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(tokens.inkMutedColor)
                     }
                     .padding(12)
-                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(tokens.panelColor, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .strokeBorder(tokens.panelBorderColor, lineWidth: 0.85)
+                    )
                 } else {
-                    TextField(AppLocalization.string("Remote Folder"), text: $destination)
-                        .textFieldStyle(.roundedBorder)
-                        .focused($destinationFocused)
-                        #if canImport(UIKit)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .submitLabel(.done)
-                        #endif
-                        .onSubmit { destinationFocused = false }
-                        .accessibilityIdentifier("file-upload-destination")
-                        .disabled(viewModel.isPreparingFileUpload)
+                    AetherFieldContainer(
+                        label: AppLocalization.string("Remote Folder"),
+                        tokens: tokens,
+                        isEmphasized: destinationFocused
+                    ) {
+                        TextField(AppLocalization.string("Remote Folder"), text: $destination)
+                            .focused($destinationFocused)
+                            #if canImport(UIKit)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .submitLabel(.done)
+                            #endif
+                            .onSubmit { destinationFocused = false }
+                            .accessibilityIdentifier("file-upload-destination")
+                            .disabled(viewModel.isPreparingFileUpload)
+                    }
 
-                    VStack(alignment: .leading, spacing: 6) {
+                    VStack(alignment: .leading, spacing: 8) {
                         HStack {
                             Text(AppLocalization.string("Common Locations"))
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(tokens.inkMutedColor)
                             Spacer()
                             let recents = FileTransferHistoryStore.shared.recentUploadDestinations
                             if !recents.isEmpty {
@@ -63,7 +84,8 @@ struct FileUploadSheet: View {
                                     }
                                 } label: {
                                     Label(AppLocalization.string("Recent"), systemImage: "clock")
-                                        .font(.caption)
+                                        .font(.system(size: 11.5, weight: .medium))
+                                        .foregroundStyle(tokens.inkMutedColor)
                                 }
                                 .menuStyle(.borderlessButton)
                                 .accessibilityIdentifier("file-upload-recent-menu")
@@ -73,60 +95,88 @@ struct FileUploadSheet: View {
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 8) {
                                 ForEach(FileTransferPresetLocation.standardPresets) { preset in
+                                    let isSelected = destination == preset.path
                                     Button {
                                         destination = preset.path
                                     } label: {
                                         Label(AppLocalization.string(preset.titleKey), systemImage: preset.systemIcon)
-                                            .font(.caption)
+                                            .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
+                                            .foregroundStyle(isSelected ? .white : tokens.inkPrimaryColor)
+                                            .padding(.horizontal, 10)
+                                            .frame(height: 28)
+                                            .background(isSelected ? tokens.ctaColor : tokens.chipColor, in: Capsule())
+                                            .overlay(
+                                                Capsule().strokeBorder(isSelected ? Color.clear : tokens.chipBorderColor, lineWidth: 0.8)
+                                            )
                                     }
-                                    .buttonStyle(.bordered)
-                                    .tint(destination == preset.path ? .blue : .secondary)
+                                    .buttonStyle(.plain)
                                     .accessibilityIdentifier("file-upload-preset-\(preset.id)")
                                 }
                             }
                         }
                     }
 
-                    Text(AppLocalization.string("Use an existing remote folder. Same-name files may be saved under a new name. Stopping may leave partial files."))
-                        .font(.caption).foregroundStyle(.secondary)
-                    Text(AppLocalization.string("Up to 1 GB and 1,024 items per transfer. Symbolic links are not supported."))
-                        .font(.caption).foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(AppLocalization.string("Use an existing remote folder. Same-name files may be saved under a new name. Stopping may leave partial files."))
+                            .font(.system(size: 11))
+                            .foregroundStyle(tokens.inkMutedColor)
+                        Text(AppLocalization.string("Up to 1 GB and 1,024 items per transfer. Symbolic links are not supported."))
+                            .font(.system(size: 11))
+                            .foregroundStyle(tokens.inkMutedColor.opacity(0.85))
+                    }
                 }
+
                 if viewModel.isPreparingFileUpload {
-                    ProgressView(AppLocalization.string("Preparing Files…"))
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        Text(AppLocalization.string("Preparing Files…"))
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(tokens.inkMutedColor)
+                    }
                 }
+
                 if let notice = viewModel.fileUploadNotice {
-                    Text(notice).font(.callout).foregroundStyle(.red)
+                    Text(notice)
+                        .font(.system(size: 12))
+                        .foregroundStyle(.red)
                         .accessibilityIdentifier("file-upload-error")
                 }
             }
-            .padding(24)
-            .frame(maxWidth: 440, alignment: .leading)
+            .padding(22)
+            .frame(maxWidth: 500, alignment: .leading)
         }
+        .background(tokens.stageColor)
         .scrollBounceBehavior(.basedOnSize)
         .scrollDismissesKeyboard(.interactively)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             actionBar
-                .padding(.horizontal, 24)
+                .padding(.horizontal, 22)
                 .padding(.vertical, 12)
-                .background(.regularMaterial)
+                .background(tokens.panelColor)
+                .overlay(alignment: .top) {
+                    Rectangle().fill(tokens.panelBorderColor).frame(height: 0.75)
+                }
         }
         #if os(macOS)
-        .frame(width: 440, height: 460)
+        .frame(width: 500, height: 468)
         #else
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
         #endif
         .interactiveDismissDisabled(viewModel.isPreparingFileUpload)
-        .fileImporter(isPresented: $selectingFile, allowedContentTypes: [.item, .folder], allowsMultipleSelection: false) { result in
+        .fileImporter(isPresented: $selectingFile, allowedContentTypes: [.item, .folder], allowsMultipleSelection: true) { result in
             switch result {
-            case .success(let urls): selectedURL = urls.first; viewModel.fileUploadNotice = nil
-            case .failure: viewModel.fileUploadNotice = AppLocalization.string("Could not open the file picker.")
+            case .success(let urls):
+                selectedURLs = urls.filter(\.isFileURL)
+                viewModel.fileUploadNotice = nil
+            case .failure:
+                viewModel.fileUploadNotice = AppLocalization.string("Could not open the file picker.")
             }
         }
         .dropDestination(for: URL.self, action: { urls, _ in
-            guard let url = urls.first, url.isFileURL else { return false }
-            selectedURL = url
+            let valid = urls.filter(\.isFileURL)
+            guard !valid.isEmpty else { return false }
+            selectedURLs = valid
             viewModel.fileUploadNotice = nil
             return true
         }, isTargeted: { targeted in
@@ -134,9 +184,30 @@ struct FileUploadSheet: View {
         })
     }
 
+    private var headerView: some View {
+        HStack(spacing: 12) {
+            ZStack {
+                Circle()
+                    .fill(tokens.ctaColor.opacity(0.14))
+                    .frame(width: 38, height: 38)
+                Image(systemName: "arrow.up.doc.fill")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(tokens.ctaColor)
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(AppLocalization.string("Send File or Folder"))
+                    .font(.system(size: 17, weight: .bold))
+                    .foregroundStyle(tokens.inkPrimaryColor)
+                Text(viewModel.device.name)
+                    .font(.system(size: 12))
+                    .foregroundStyle(tokens.inkMutedColor)
+            }
+        }
+    }
+
     private var actionBar: some View {
         ViewThatFits(in: .horizontal) {
-            HStack(spacing: 12) {
+            HStack(spacing: 10) {
                 Spacer(minLength: 0)
                 cancelButton
                 sendButton
@@ -156,41 +227,35 @@ struct FileUploadSheet: View {
         } label: {
             actionTitle("Cancel")
         }
-        .buttonStyle(.bordered)
+        .buttonStyle(AetherSecondaryCapsuleButtonStyle(tokens: tokens))
         .keyboardShortcut(.cancelAction)
         .accessibilityIdentifier("file-upload-cancel")
     }
 
     private var sendButton: some View {
         Button {
-            guard let selectedURL else { return }
+            guard !selectedURLs.isEmpty else { return }
             destinationFocused = false
             if viewModel.isRDP {
-                viewModel.transferDroppedFilesToRDP(urls: [selectedURL])
+                viewModel.transferDroppedFilesToRDP(urls: selectedURLs)
                 dismiss()
             } else {
                 FileTransferHistoryStore.shared.recordUploadDestination(destination)
-                viewModel.beginFileUpload(url: selectedURL, destination: destination) { dismiss() }
+                viewModel.beginFileUploads(urls: selectedURLs, destination: destination) { dismiss() }
             }
         } label: {
             actionTitle(viewModel.isRDP ? "Send to Windows" : "Send")
         }
-        .buttonStyle(.borderedProminent)
+        .buttonStyle(AetherPrimaryCapsuleButtonStyle(tokens: tokens))
         .keyboardShortcut(.defaultAction)
         .accessibilityIdentifier("file-upload-send")
-        .disabled(selectedURL == nil || !viewModel.canStartFileUpload)
+        .disabled(selectedURLs.isEmpty || !viewModel.canStartFileUpload)
     }
 
     @ViewBuilder
     private func actionTitle(_ key: String) -> some View {
-        #if canImport(UIKit)
         Text(AppLocalization.string(key))
             .fixedSize(horizontal: true, vertical: false)
-            .frame(minWidth: 64, minHeight: 44)
-        #else
-        Text(AppLocalization.string(key))
-            .fixedSize(horizontal: true, vertical: false)
-        #endif
     }
 
     private var filePickerCard: some View {
@@ -199,12 +264,13 @@ struct FileUploadSheet: View {
                 fileIcon
                 fileTextContent
                 Spacer()
-                if selectedURL != nil {
+                if !selectedURLs.isEmpty {
                     Image(systemName: "checkmark.circle.fill")
-                        .foregroundColor(.green)
+                        .font(.system(size: 16))
+                        .foregroundStyle(tokens.ctaColor)
                 }
             }
-            .padding(12)
+            .padding(13)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(cardBackground)
             .overlay(cardBorder)
@@ -215,34 +281,47 @@ struct FileUploadSheet: View {
     }
 
     private var fileIcon: some View {
-        let hasFile = selectedURL != nil
-        return Image(systemName: hasFile ? "doc.fill" : "doc.badge.plus")
-            .font(.title2)
-            .foregroundStyle(hasFile ? Color.blue : Color.secondary)
+        let hasFile = !selectedURLs.isEmpty
+        return Image(systemName: hasFile ? (selectedURLs.count > 1 ? "doc.on.doc.fill" : "doc.fill") : "doc.badge.plus")
+            .font(.system(size: 20, weight: .semibold))
+            .foregroundStyle(hasFile ? tokens.ctaColor : tokens.inkMutedColor)
     }
 
     private var fileTextContent: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(selectedURL?.lastPathComponent ?? AppLocalization.string("Choose File or Folder"))
-                .font(.headline)
+            Text(selectionTitle)
+                .font(.system(size: 13.5, weight: .semibold))
+                .foregroundStyle(tokens.inkPrimaryColor)
                 .lineLimit(1)
                 .truncationMode(.middle)
-            Text(selectedURL != nil ? AppLocalization.string("Click to choose another file") : AppLocalization.string("Drop files here or click to browse"))
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            Text(!selectedURLs.isEmpty
+                 ? AppLocalization.string("Click to choose another file")
+                 : AppLocalization.string("Drop files here or click to browse"))
+                .font(.system(size: 11.5))
+                .foregroundStyle(tokens.inkMutedColor)
         }
     }
 
+    private var selectionTitle: String {
+        if selectedURLs.isEmpty {
+            return AppLocalization.string("Choose File or Folder")
+        }
+        if selectedURLs.count == 1 {
+            return selectedURLs[0].lastPathComponent
+        }
+        return AppLocalization.format("%d items selected", selectedURLs.count)
+    }
+
     private var cardBackground: some View {
-        RoundedRectangle(cornerRadius: 10, style: .continuous)
-            .fill(isTargetedForDrop ? Color.blue.opacity(0.12) : Color.secondary.opacity(0.08))
+        RoundedRectangle(cornerRadius: 12, style: .continuous)
+            .fill(isTargetedForDrop ? tokens.ctaColor.opacity(0.12) : tokens.panelColor)
     }
 
     private var cardBorder: some View {
-        let dashPattern: [CGFloat] = selectedURL == nil ? [6, 4] : []
-        let strokeColor: Color = isTargetedForDrop ? .blue : .secondary.opacity(0.2)
-        let strokeWidth: CGFloat = isTargetedForDrop ? 2 : 1
-        return RoundedRectangle(cornerRadius: 10, style: .continuous)
+        let dashPattern: [CGFloat] = selectedURLs.isEmpty ? [6, 4] : []
+        let strokeColor: Color = isTargetedForDrop ? tokens.ctaColor : tokens.panelBorderColor
+        let strokeWidth: CGFloat = isTargetedForDrop ? 1.8 : 1
+        return RoundedRectangle(cornerRadius: 12, style: .continuous)
             .strokeBorder(strokeColor, style: StrokeStyle(lineWidth: strokeWidth, dash: dashPattern))
     }
 }

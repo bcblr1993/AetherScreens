@@ -4,7 +4,7 @@ import zlib
 /// Experimental Apple pasteboard archive codec. Call only with a fully
 /// reassembled ClipboardSend body; encrypted-record boundaries are unrelated.
 enum AppleClipboardArchive {
-    enum Content: Equatable { case empty, text(String), unsupported, promise }
+    enum Content: Equatable { case empty, text(String), files(paths: [String], fallbackText: String?), unsupported, promise }
     enum Failure: Error { case malformed, limitExceeded, compression, invalidText }
     static let maximumBytes = 8 * 1024 * 1024
 
@@ -62,6 +62,8 @@ enum AppleClipboardArchive {
         let count = try reader.integer()
         guard count <= 64 else { throw Failure.limitExceeded }
         var utf8: String?, utf16: String?
+        var filenamePlistPaths: [String] = []
+        var fileURLPaths: [String] = []
         for _ in 0..<count {
             let uti = try reader.string(limit: 1024)
             _ = try reader.integer() // reserved: tolerate unknown values
@@ -79,11 +81,40 @@ enum AppleClipboardArchive {
                 guard bytes.count % 2 == 0, let text = String(data: bytes, encoding: .utf16BigEndian),
                       Data(text.utf16.flatMap { [UInt8($0 >> 8), UInt8($0 & 255)] }) == bytes else { throw Failure.invalidText }
                 if utf16 == nil { utf16 = text }
+            } else if uti == "NSFilenamesPboardType" {
+                if let plist = try? PropertyListSerialization.propertyList(from: bytes, options: [], format: nil) as? [String] {
+                    let valid = plist.prefix(64).filter { $0.hasPrefix("/") && !$0.utf8.contains(0) }
+                    if !valid.isEmpty { filenamePlistPaths.append(contentsOf: valid) }
+                }
+            } else if uti == "public.file-url" {
+                if let raw = String(data: bytes, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   let url = URL(string: raw), url.isFileURL {
+                    let path = url.path
+                    if path.hasPrefix("/") && !path.hasPrefix("/.file/") && !path.utf8.contains(0) {
+                        fileURLPaths.append(path)
+                    }
+                }
             }
         }
         guard reader.remaining == 0 else { throw Failure.malformed }
+        let resolvedPaths = Self.deduplicatedPaths(filenamePlistPaths.isEmpty ? fileURLPaths : filenamePlistPaths)
+        if !resolvedPaths.isEmpty {
+            return .files(paths: resolvedPaths, fallbackText: utf8 ?? utf16)
+        }
         if let text = utf8 ?? utf16 { return .text(text) }
         return count == 0 ? .empty : .unsupported
+    }
+
+    private static func deduplicatedPaths(_ paths: [String]) -> [String] {
+        var seen = Set<String>()
+        var result: [String] = []
+        result.reserveCapacity(min(paths.count, 64))
+        for path in paths where result.count < 64 {
+            if seen.insert(path).inserted {
+                result.append(path)
+            }
+        }
+        return result
     }
 
     private static func inflate(_ data: Data, expected: Int) throws -> Data {

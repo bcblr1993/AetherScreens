@@ -7,6 +7,7 @@ import Accelerate
 final class ZRLEDecoder {
     private let decompressor = ZlibDecompressor()
     private let colorDepth: RFBColorDepth
+    private var paletteScratch = [UInt32](repeating: 0, count: 128)
     init(colorDepth: RFBColorDepth = .fullColor) { self.colorDepth = colorDepth }
     static let maximumPixelBytes = 256 * 1024 * 1024
     // RGB565 has a fixed 16-bit domain. Lazy immutable lookup avoids three
@@ -31,8 +32,8 @@ final class ZRLEDecoder {
               let tiles = decompressor.decompress(data: data, maximumBytes: maximum) else { return nil }
         // Typed allocation guarantees pixel alignment, including tiny rectangles;
         // Data's inline byte storage is not a typed pixel allocation.
+        // Every pixel is written before returning non-nil, so skip redundant zero-init.
         let output = UnsafeMutableBufferPointer<UInt32>.allocate(capacity: width * height)
-        output.initialize(repeating: 0)
         let valid = tiles.withUnsafeBytes { source -> Bool in
             var reader = TileReader(colorDepth: colorDepth, bytes: source.bindMemory(to: UInt8.self))
             do {
@@ -42,14 +43,21 @@ final class ZRLEDecoder {
                         let count = tileWidth * tileHeight
                         let type = Int(try reader.byte())
                         var position = 0
+                        var curRow = 0
+                        var curCol = 0
                         func write(_ color: UInt32, length: Int) {
+                            let pixel = color.littleEndian
                             var remaining = length
                             while remaining > 0 {
-                                let row = position / tileWidth, column = position % tileWidth
-                                let span = min(remaining, tileWidth - column)
-                                output.baseAddress!.advanced(by: (y + row) * width + x + column)
-                                    .update(repeating: color.littleEndian, count: span)
+                                let span = min(remaining, tileWidth - curCol)
+                                output.baseAddress!.advanced(by: (y + curRow) * width + x + curCol)
+                                    .update(repeating: pixel, count: span)
                                 position += span
+                                curCol += span
+                                if curCol == tileWidth {
+                                    curCol = 0
+                                    curRow += 1
+                                }
                                 remaining -= span
                             }
                         }
@@ -86,7 +94,7 @@ final class ZRLEDecoder {
                         case 1:
                             write(try reader.pixel(), length: count)
                         case 2...16:
-                            let palette = try reader.palette(size: type)
+                            try reader.readPalette(size: type, into: &paletteScratch)
                             let bits = type == 2 ? 1 : (type <= 4 ? 2 : 4)
                             let rowBytes = (tileWidth * bits + 7) / 8
                             for row in 0..<tileHeight {
@@ -95,9 +103,9 @@ final class ZRLEDecoder {
                                     let packed = Int(try reader.byte())
                                     for field in 0..<(8 / bits) where packedIndex * (8 / bits) + field < tileWidth {
                                         let index = (packed >> (8 - bits * (field + 1))) & ((1 << bits) - 1)
-                                        guard index < palette.count else { throw TileError.invalid }
+                                        guard index < type else { throw TileError.invalid }
                                         let column = packedIndex * (8 / bits) + field
-                                        output[start + column] = palette[index].littleEndian
+                                        output[start + column] = paletteScratch[index].littleEndian
                                     }
                                 }
                             }
@@ -107,12 +115,13 @@ final class ZRLEDecoder {
                                 write(color, length: try reader.runLength(remaining: count - position))
                             }
                         case 130...255:
-                            let palette = try reader.palette(size: type - 128)
+                            let paletteSize = type - 128
+                            try reader.readPalette(size: paletteSize, into: &paletteScratch)
                             while position < count {
                                 let code = Int(try reader.byte()), index = code & 127
-                                guard index < palette.count else { throw TileError.invalid }
+                                guard index < paletteSize else { throw TileError.invalid }
                                 let length = code & 128 == 0 ? 1 : try reader.runLength(remaining: count - position)
-                                write(palette[index], length: length)
+                                write(paletteScratch[index], length: length)
                             }
                         default: throw TileError.invalid
                         }
@@ -150,8 +159,10 @@ final class ZRLEDecoder {
             let blue = UInt32(try byte()), green = UInt32(try byte()), red = UInt32(try byte())
             return blue | green << 8 | red << 16 | 0xff000000
         }
-        mutating func palette(size: Int) throws -> [UInt32] {
-            try (0..<size).map { _ in try pixel() }
+        mutating func readPalette(size: Int, into scratch: inout [UInt32]) throws {
+            for index in 0..<size {
+                scratch[index] = try pixel()
+            }
         }
         mutating func runLength(remaining: Int) throws -> Int {
             var length = 1

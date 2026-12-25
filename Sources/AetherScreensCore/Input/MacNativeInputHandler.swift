@@ -49,6 +49,7 @@ public final class MacNativeInputView: NSView, NSTextInputClient {
     public var onPan: ((CGFloat, CGFloat) -> Void)?
     public var onMagnification: ((CGFloat, CGPoint) -> Void)?
     public var isRDP: Bool = false
+    public var mapCtrlCopyPasteOnMac: Bool = true
     public var onDragOutsideDetected: (() -> Void)?
     private var didDragOutsideCanvas: Bool = false
     private var lastPanPosition: NSPoint?
@@ -310,8 +311,34 @@ public final class MacNativeInputView: NSView, NSTextInputClient {
 
     // MARK: - Keyboard Events
 
+    private func handleCtrlCopyPasteOnMac(with event: NSEvent) -> Bool {
+        guard !isRDP, mapCtrlCopyPasteOnMac else { return false }
+        let mods = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        guard mods == .control else { return false }
+        let chars = event.charactersIgnoringModifiers?.lowercased() ?? ""
+        guard chars == "c" || chars == "v",
+              let key = mapMacKeyCode(event.keyCode, characters: event.charactersIgnoringModifiers) else {
+            return false
+        }
+        if lastModifierFlags.contains(.control) {
+            onKeyEvent?(false, MacKeyMap.controlLeft)
+            lastModifierFlags.remove(.control)
+        }
+        onKeyEvent?(true, MacKeyMap.commandLeft)
+        onKeyEvent?(true, key)
+        onKeyEvent?(false, key)
+        onKeyEvent?(false, MacKeyMap.commandLeft)
+        return true
+    }
+
     public override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        guard window?.firstResponder === self, event.modifierFlags.contains(.command) else {
+        guard window?.firstResponder === self else {
+            return super.performKeyEquivalent(with: event)
+        }
+        if handleCtrlCopyPasteOnMac(with: event) {
+            return true
+        }
+        guard event.modifierFlags.contains(.command) else {
             return super.performKeyEquivalent(with: event)
         }
         if isRDP {
@@ -339,6 +366,9 @@ public final class MacNativeInputView: NSView, NSTextInputClient {
     }
 
     public override func keyDown(with event: NSEvent) {
+        if handleCtrlCopyPasteOnMac(with: event) {
+            return
+        }
         let printable = event.characters?.unicodeScalars.allSatisfy {
             $0.value >= 0x20 && $0.value != 0x7F && $0.value < 0xF700
         } ?? false
@@ -466,6 +496,7 @@ public struct MacNativeInputRepresentable: NSViewRepresentable {
     public let viewport: CGRect?
     public let isPanning: Bool
     public let isRDP: Bool
+    public let mapCtrlCopyPasteOnMac: Bool
     public let onPan: (CGFloat, CGFloat) -> Void
     public let onMagnification: ((CGFloat, CGPoint) -> Void)?
     public let onTextEvent: ((String) -> Void)?
@@ -478,6 +509,7 @@ public struct MacNativeInputRepresentable: NSViewRepresentable {
         viewport: CGRect? = nil,
         isPanning: Bool = false,
         isRDP: Bool = false,
+        mapCtrlCopyPasteOnMac: Bool = true,
         onPan: @escaping (CGFloat, CGFloat) -> Void = { _, _ in },
         onMagnification: ((CGFloat, CGPoint) -> Void)? = nil,
         onTextEvent: ((String) -> Void)? = nil,
@@ -491,6 +523,7 @@ public struct MacNativeInputRepresentable: NSViewRepresentable {
         self.viewport = viewport
         self.isPanning = isPanning
         self.isRDP = isRDP
+        self.mapCtrlCopyPasteOnMac = mapCtrlCopyPasteOnMac
         self.onPan = onPan
         self.onMagnification = onMagnification
         self.onTextEvent = onTextEvent
@@ -509,6 +542,7 @@ public struct MacNativeInputRepresentable: NSViewRepresentable {
         view.setAccessibilityLabel("Remote desktop input")
         view.isPanning = isPanning
         view.isRDP = isRDP
+        view.mapCtrlCopyPasteOnMac = mapCtrlCopyPasteOnMac
         view.viewport = viewport
         view.onPan = onPan
         view.onMagnification = onMagnification
@@ -532,6 +566,7 @@ public struct MacNativeInputRepresentable: NSViewRepresentable {
     public func updateNSView(_ nsView: MacNativeInputView, context: Context) {
         nsView.isPanning = isPanning
         nsView.isRDP = isRDP
+        nsView.mapCtrlCopyPasteOnMac = mapCtrlCopyPasteOnMac
         nsView.viewport = viewport
         nsView.onPan = onPan
         nsView.onMagnification = onMagnification

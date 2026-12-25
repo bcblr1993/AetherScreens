@@ -14,6 +14,7 @@ public final class AppSessionPreferences: ObservableObject {
         static let defaultScaling = "aetherscreens.prefs.defaultScalingMode"
         static let defaultObserveOnly = "aetherscreens.prefs.defaultObserveOnly"
         static let preferTabbedWindows = "aetherscreens.prefs.preferTabbedSessionWindows"
+        static let mapCtrlCopyPasteOnMac = "aetherscreens.prefs.mapCtrlCopyPasteOnMac"
     }
 
     private let defaults: UserDefaults
@@ -46,6 +47,10 @@ public final class AppSessionPreferences: ObservableObject {
         didSet { defaults.set(preferTabbedSessionWindows, forKey: Keys.preferTabbedWindows) }
     }
 
+    @Published public var mapCtrlCopyPasteOnMac: Bool {
+        didSet { defaults.set(mapCtrlCopyPasteOnMac, forKey: Keys.mapCtrlCopyPasteOnMac) }
+    }
+
     public init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         self.autoHideSessionTopBar = defaults.object(forKey: Keys.autoHideTopBar) as? Bool ?? true
@@ -60,5 +65,6 @@ public final class AppSessionPreferences: ObservableObject {
         }
         self.defaultObserveOnly = defaults.object(forKey: Keys.defaultObserveOnly) as? Bool ?? false
         self.preferTabbedSessionWindows = defaults.object(forKey: Keys.preferTabbedWindows) as? Bool ?? true
+        self.mapCtrlCopyPasteOnMac = defaults.object(forKey: Keys.mapCtrlCopyPasteOnMac) as? Bool ?? true
     }
 }

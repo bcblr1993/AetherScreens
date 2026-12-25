@@ -195,10 +195,17 @@ public final class Framebuffer: @unchecked Sendable {
         let clippedHeight = min(height, self.height - max(srcY, dstY))
         pixels.withUnsafeMutableBytes { bytes in
             guard let base = bytes.baseAddress else { return }
-            for index in 0..<clippedHeight {
-                let row = dstY > srcY ? clippedHeight - 1 - index : index
-                memmove(base.advanced(by: ((dstY + row) * self.width + dstX) * 4),
-                        base.advanced(by: ((srcY + row) * self.width + srcX) * 4), clippedWidth * 4)
+            if srcX == 0 && dstX == 0 && clippedWidth == self.width {
+                let rowBytes = self.width * 4
+                memmove(base.advanced(by: dstY * rowBytes),
+                        base.advanced(by: srcY * rowBytes),
+                        clippedHeight * rowBytes)
+            } else {
+                for index in 0..<clippedHeight {
+                    let row = dstY > srcY ? clippedHeight - 1 - index : index
+                    memmove(base.advanced(by: ((dstY + row) * self.width + dstX) * 4),
+                            base.advanced(by: ((srcY + row) * self.width + srcX) * 4), clippedWidth * 4)
+                }
             }
         }
         recordChange(CGRect(x: dstX, y: dstY, width: clippedWidth, height: clippedHeight))
@@ -247,13 +254,20 @@ public final class Framebuffer: @unchecked Sendable {
 
     /// Generates a CGImage snapshot of the current framebuffer state.
     public func makeCGImage() -> CGImage? {
+        let snapshotData: Data
+        let w: Int
+        let h: Int
         lock.lock()
-        defer { lock.unlock() }
+        guard width > 0, height > 0, pixels.count >= width * height * 4 else {
+            lock.unlock()
+            return nil
+        }
+        w = width
+        h = height
+        snapshotData = Data(pixels)
+        lock.unlock()
 
-        guard width > 0, height > 0, pixels.count >= width * height * 4 else { return nil }
-
-        let data = Data(pixels)
-        guard let dataProvider = CGDataProvider(data: data as CFData) else { return nil }
+        guard let dataProvider = CGDataProvider(data: snapshotData as CFData) else { return nil }
 
         let colorSpace = CGColorSpaceCreateDeviceRGB()
         let bitmapInfo: CGBitmapInfo = [
@@ -262,11 +276,11 @@ public final class Framebuffer: @unchecked Sendable {
         ]
 
         return CGImage(
-            width: width,
-            height: height,
+            width: w,
+            height: h,
             bitsPerComponent: 8,
             bitsPerPixel: 32,
-            bytesPerRow: width * 4,
+            bytesPerRow: w * 4,
             space: colorSpace,
             bitmapInfo: bitmapInfo,
             provider: dataProvider,

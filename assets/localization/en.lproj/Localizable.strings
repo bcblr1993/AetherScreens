@@ -953,3 +953,11 @@
 "Select" = "Select";
 "Bonjour" = "Bonjour";
 "Recent Connections" = "Recent Connections";
+"File \"%@\" ready from %@" = "File \"%@\" ready from %@";
+"%d files ready from %@" = "%d files ready from %@";
+"File Transfer & Clipboard Sync" = "File Transfer & Clipboard Sync";
+"Auto Clipboard & File Sync" = "Auto Clipboard & File Sync";
+"Use Ctrl+C / Ctrl+V on Mac" = "Use Ctrl+C / Ctrl+V on Mac";
+"Syncing %@ to %@…" = "Syncing %@ to %@…";
+"Syncing %d file(s) to %@…" = "Syncing %d file(s) to %@…";
+"%d items selected" = "%d items selected";

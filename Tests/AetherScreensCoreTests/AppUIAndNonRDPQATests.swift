@@ -84,7 +84,12 @@ final class AppUIAndNonRDPQATests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
 
-        let store = DeviceStore(userDefaults: defaults)
+        let keychain = KeychainStore(serviceName: "NonRDPQA.Keychain.\(UUID().uuidString)",
+                                     legacyServiceName: nil,
+                                     readOverride: { _, _ in nil },
+                                     deleteOverride: { _, _ in errSecSuccess },
+                                     writeOverride: { _, _, _ in true })
+        let store = DeviceStore(userDefaults: defaults, keychain: keychain)
         store.addDevice(RemoteDevice(name: "existing-host", host: "10.0.0.99"))
         let vm = DeviceListViewModel(store: store, userDefaults: defaults)
 

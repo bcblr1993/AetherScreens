@@ -26,6 +26,9 @@ public final class SessionViewModel: ObservableObject, Identifiable {
     @Published var downloadedRemoteFiles: [URL] = []
     var activeUploadAttempts: [String: FileTransferTaskStore.Attempt] = [:]
     var activeDownloadAttempts: [String: FileTransferTaskStore.Attempt] = [:]
+    var pendingRFBUploadQueue: [(url: URL, destination: String)] = []
+    var pendingRFBAutoDownloadQueue: [(remotePath: String, destination: URL)] = []
+    var lastSyncedRemoteFilePaths: [String]?
     var fileUploadPreparationTask: Task<Void, Never>?
     var fileUploadNoticeDismissTask: Task<Void, Never>?
     var fileUploadPreparationID = UUID()
@@ -137,6 +140,16 @@ public final class SessionViewModel: ObservableObject, Identifiable {
     public internal(set) var lastSentClipboardText: String?
     public private(set) var lastReceivedClipboardText: String?
     private var clipboardPollingTask: Task<Void, Never>?
+    private var pendingRemoteClipboardRefreshTask: Task<Void, Never>?
+    private var focusClipboardCancellables = Set<AnyCancellable>()
+    private var hardwareHeldModifiers: Set<UInt32> = []
+    public var defaultRemoteFileSyncDestination: String {
+        if let recent = FileTransferHistoryStore.shared.recentUploadDestinations.first,
+           recent.hasPrefix("/") || recent.hasPrefix("~/") {
+            return recent
+        }
+        return "~/Desktop"
+    }
 
     // 3-State Modifiers (Screens Sticky Keys)
     public enum ModifierState: Equatable, Sendable {
@@ -629,8 +642,30 @@ public final class SessionViewModel: ObservableObject, Identifiable {
                       self.foregroundGeneration.matches(foreground), self.isForegroundSession,
                       !self.isSuspendedByAppLock,
                       self.client.state == .connected else { return }
+                // Do not wipe the local pasteboard when the remote Mac sends an empty archive
+                // (e.g. after copying a file or image that Screen Sharing omits from 0x1f).
+                guard !text.isEmpty else { return }
                 self.lastReceivedClipboardText = text
+                self.lastReceivedClipboardFileURLs = nil
                 self.clipboardWriter(text)
+                self.lastObservedClipboardChangeCount = self.clipboardChangeCount()
+            }
+        }
+
+        // Handle incoming remote Mac clipboard file URLs (bidirectional file sync)
+        client.onRemoteFileClipboardReceived = { [weak self] paths in
+            guard let self else { return }
+            let generation = self.callbackGeneration.capture()
+            let foreground = self.foregroundGeneration.capture()
+            Task { @MainActor [weak self] in
+                guard let self, self.callbackGeneration.matches(generation),
+                      self.foregroundGeneration.matches(foreground),
+                      self.isAutoClipboardSyncEnabled,
+                      self.isForegroundSession,
+                      !self.isObserveOnly,
+                      !self.isSuspendedByAppLock,
+                      self.client.state == .connected else { return }
+                self.handleRemoteMacClipboardFiles(paths)
             }
         }
 
@@ -1220,6 +1255,10 @@ public final class SessionViewModel: ObservableObject, Identifiable {
         sessionLifecycleActive = false
         clipboardPollingTask?.cancel()
         clipboardPollingTask = nil
+        pendingRemoteClipboardRefreshTask?.cancel()
+        pendingRemoteClipboardRefreshTask = nil
+        focusClipboardCancellables.removeAll()
+        hardwareHeldModifiers.removeAll()
         reconnectPolicy.stop()
         cancelAutomaticReconnect()
         metalRenderer?.setUploadBufferCachingEnabled(false)
@@ -1428,14 +1467,51 @@ public final class SessionViewModel: ObservableObject, Identifiable {
 
     // MARK: - Modifiers & Sticky Keys (Screens 3-State Logic)
 
+    private static let pasteModifierKeySyms: Set<UInt32> = [
+        MacKeyMap.commandLeft, MacKeyMap.commandRight,
+        MacKeyMap.controlLeft, MacKeyMap.controlRight
+    ]
+
     private func sendRawKeyEvent(down: Bool, keySym: UInt32) {
-        if down && (keySym == MacKeyMap.v || keySym == 118 || keySym == 86) && (isCmdActive || isCtrlActive) {
-            syncLocalClipboardIfNeeded()
+        if Self.pasteModifierKeySyms.contains(keySym) {
+            if down { hardwareHeldModifiers.insert(keySym) }
+            else { hardwareHeldModifiers.remove(keySym) }
+        }
+        let hasPasteModifier = isCmdActive || isCtrlActive || !hardwareHeldModifiers.isEmpty
+        if down && (keySym == MacKeyMap.v || keySym == 118 || keySym == 86) && hasPasteModifier {
+            if !isRDP && isAutoClipboardSyncEnabled && isForegroundSession && !isObserveOnly && !isSuspendedByAppLock {
+                if tryAutoSyncLocalFilesToRemoteMac() {
+                    // Kick off async file transfer, still forward the keystroke for normal paste.
+                } else {
+                    syncLocalClipboardIfNeeded(immediateForPaste: true)
+                }
+            } else {
+                syncLocalClipboardIfNeeded(immediateForPaste: true)
+            }
         }
         if isRDP {
             rdpClient?.sendKeyEvent(down: down, keySym: keySym)
         } else {
             client.sendKeyEvent(down: down, keySym: keySym)
+            if down && hasPasteModifier && Self.copyCutKeySyms.contains(keySym) {
+                scheduleRemoteClipboardRefresh()
+            }
+        }
+    }
+
+    private static let copyCutKeySyms: Set<UInt32> = [0x0063, 0x0043, 0x0078, 0x0058] // c, C, x, X
+
+    public func scheduleRemoteClipboardRefresh(delayNanoseconds: UInt64 = 220_000_000) {
+        guard !isRDP, isAutoClipboardSyncEnabled, isForegroundSession,
+              !isObserveOnly, !isSuspendedByAppLock, client.state == .connected else { return }
+        pendingRemoteClipboardRefreshTask?.cancel()
+        pendingRemoteClipboardRefreshTask = Task { @MainActor [weak self] in
+            do { try await Task.sleep(nanoseconds: delayNanoseconds) }
+            catch { return }
+            guard let self, !Task.isCancelled, !self.isRDP, self.isAutoClipboardSyncEnabled,
+                  self.isForegroundSession, !self.isObserveOnly, !self.isSuspendedByAppLock,
+                  self.client.state == .connected else { return }
+            self.client.requestRemoteClipboardRefresh()
         }
     }
 
@@ -1525,6 +1601,7 @@ public final class SessionViewModel: ObservableObject, Identifiable {
 
     /// Reset all sticky modifiers to released state
     public func releaseAllModifiers() {
+        hardwareHeldModifiers.removeAll()
         if cmdState != .inactive {
             cmdState = .inactive
             sendRawKeyEvent(down: false, keySym: MacKeyMap.commandLeft)
@@ -1605,7 +1682,7 @@ public final class SessionViewModel: ObservableObject, Identifiable {
         guard !isObserveOnly, isForegroundSession, isConnected,
               let key = MacKeyMap.keySym(for: character) else { return }
         if character == "v" || character == "V" {
-            syncLocalClipboardIfNeeded()
+            syncLocalClipboardIfNeeded(immediateForPaste: true)
         }
         let modifierKey = isRDP ? MacKeyMap.controlLeft : MacKeyMap.commandLeft
         let isModifierActive = isRDP ? isCtrlActive : isCmdActive
@@ -1614,6 +1691,9 @@ public final class SessionViewModel: ObservableObject, Identifiable {
         sendRawKeyEvent(down: true, keySym: key)
         sendRawKeyEvent(down: false, keySym: key)
         if introducedModifier { sendRawKeyEvent(down: false, keySym: modifierKey) }
+        if !isRDP && (character == "c" || character == "C" || character == "x" || character == "X") {
+            scheduleRemoteClipboardRefresh()
+        }
         releaseActiveOnceModifiers()
     }
 
@@ -1926,6 +2006,14 @@ public final class SessionViewModel: ObservableObject, Identifiable {
                 : AppLocalization.string("File clipboard transfer is unavailable.")
             return
         }
+        if !isRDP, let urls = clipboardFilesReader(), !urls.isEmpty {
+            let dest = defaultRemoteFileSyncDestination
+            lastSentClipboardFileURLs = urls
+            lastSentClipboardText = nil
+            beginFileUploads(urls: urls, destination: dest) {}
+            clipboardTransferNotice = AppLocalization.format("Syncing %d file(s) to %@…", urls.count, dest)
+            return
+        }
         guard let text = clipboardReader() else {
             clipboardTransferNotice = "The local clipboard contains no plain text."
             return
@@ -1961,7 +2049,7 @@ public final class SessionViewModel: ObservableObject, Identifiable {
     ]
 
     /// Synchronize local clipboard to remote host automatically if changed.
-    public func syncLocalClipboardIfNeeded() {
+    public func syncLocalClipboardIfNeeded(immediateForPaste: Bool = false) {
         let isConnected = isRDP ? sessionState == .connected : client.state == .connected
         guard isAutoClipboardSyncEnabled, !isObserveOnly, isForegroundSession, !isSuspendedByAppLock, isConnected else { return }
 
@@ -2001,6 +2089,8 @@ public final class SessionViewModel: ObservableObject, Identifiable {
         lastSentClipboardFileURLs = nil
         if isRDP {
             _ = rdpClient?.sendCutText(text)
+        } else if immediateForPaste {
+            _ = client.sendCutTextImmediatelyBeforePaste(text)
         } else {
             _ = client.sendCutText(text)
         }
@@ -2008,10 +2098,30 @@ public final class SessionViewModel: ObservableObject, Identifiable {
 
     private func startClipboardAutoSyncLoop() {
         clipboardPollingTask?.cancel()
+        focusClipboardCancellables.removeAll()
+        #if canImport(AppKit)
+        NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)
+            .merge(with: NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification))
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                self?.syncLocalClipboardIfNeeded()
+            }
+            .store(in: &focusClipboardCancellables)
+        NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                guard let self, !self.isRDP, self.isAutoClipboardSyncEnabled,
+                      !self.isObserveOnly, !self.isSuspendedByAppLock,
+                      self.client.state == .connected else { return }
+                self.client.requestRemoteClipboardRefresh()
+            }
+            .store(in: &focusClipboardCancellables)
+        #endif
         clipboardPollingTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 350_000_000)
+                try? await Task.sleep(nanoseconds: 500_000_000)
                 guard let self, !Task.isCancelled else { break }
+                guard self.isAutoClipboardSyncEnabled, !self.isObserveOnly else { continue }
                 self.syncLocalClipboardIfNeeded()
             }
         }

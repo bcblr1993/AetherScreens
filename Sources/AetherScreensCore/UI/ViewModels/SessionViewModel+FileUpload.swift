@@ -23,6 +23,8 @@ extension SessionViewModel {
         isPreparingFileUpload = false
         activeUploadAttempts.removeAll()
         activeDownloadAttempts.removeAll()
+        pendingRFBUploadQueue.removeAll()
+        pendingRFBAutoDownloadQueue.removeAll()
         fileTransfers.cancelAll()
     }
 
@@ -234,6 +236,52 @@ extension SessionViewModel {
         }
     }
 
+    @discardableResult
+    func tryAutoSyncLocalFilesToRemoteMac() -> Bool {
+        guard !isRDP, client.state == .connected,
+              let urls = clipboardFilesReader(), !urls.isEmpty else { return false }
+        if let changeCount = clipboardChangeCount(), changeCount == lastObservedClipboardChangeCount {
+            if let lastSent = lastSentClipboardFileURLs, Self.sameFileURLs(urls, lastSent) {
+                return true
+            }
+            if let lastReceived = lastReceivedClipboardFileURLs, Self.sameFileURLs(urls, lastReceived) {
+                return true
+            }
+        }
+        if let lastReceived = lastReceivedClipboardFileURLs, Self.sameFileURLs(urls, lastReceived) {
+            lastObservedClipboardChangeCount = clipboardChangeCount()
+            return true
+        }
+        if let lastSent = lastSentClipboardFileURLs, Self.sameFileURLs(urls, lastSent) {
+            lastObservedClipboardChangeCount = clipboardChangeCount()
+            return true
+        }
+        guard canStartFileUpload else { return false }
+        lastObservedClipboardChangeCount = clipboardChangeCount()
+        lastSentClipboardFileURLs = urls
+        lastSentClipboardText = nil
+        let destination = defaultRemoteFileSyncDestination
+        let summary = urls.count == 1 ? urls[0].lastPathComponent : "\(urls.count)"
+        showFileUploadNotice(AppLocalization.format("Syncing %@ to %@…", summary, destination))
+        beginFileUploads(urls: urls, destination: destination) {}
+        return true
+    }
+
+    func beginFileUploads(urls: [URL], destination: String, onStarted: @escaping () -> Void) {
+        let validURLs = urls.filter(\.isFileURL)
+        guard let first = validURLs.first else { return }
+        if validURLs.count > 1 {
+            pendingRFBUploadQueue.append(contentsOf: validURLs.dropFirst().map { ($0, destination) })
+        }
+        beginFileUpload(url: first, destination: destination, onStarted: onStarted)
+    }
+
+    private func advancePendingRFBUploadQueue() {
+        guard !pendingRFBUploadQueue.isEmpty, canStartFileUpload else { return }
+        let next = pendingRFBUploadQueue.removeFirst()
+        beginFileUpload(url: next.url, destination: next.destination, onStarted: {})
+    }
+
     func beginFileUpload(url: URL, destination: String, onStarted: @escaping () -> Void) {
         let path = Data(destination.utf8)
         guard !path.isEmpty, path.count < 200, !path.contains(0),
@@ -280,7 +328,12 @@ extension SessionViewModel {
                     allocationSize: 4096, trailing: Data()).message(sessionID: sessionID)
                 let job = FileTransferJob(direction: .upload, filename: url.lastPathComponent, totalBytes: prepared.logicalBytes)
                 handedOff = try self.fileUploadCoordinator.start(job: job, sources: prepared.sources,
-                    start: start, totals: totals, onReleased: { [weak self] in snapshot.removeInBackground(); access.close(); self?.objectWillChange.send() })
+                    start: start, totals: totals, onReleased: { [weak self] in
+                        snapshot.removeInBackground()
+                        access.close()
+                        self?.objectWillChange.send()
+                        self?.advancePendingRFBUploadQueue()
+                    })
                 if handedOff { onStarted() }
                 else { self.fileUploadNotice = AppLocalization.string("Cannot start file transfer on this connection.") }
             } catch AppleFileCopyDiskSpace.Failure.insufficientSpace {

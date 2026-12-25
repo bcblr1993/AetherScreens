@@ -953,3 +953,11 @@
 "Select" = "选择";
 "Bonjour" = "Bonjour 发现";
 "Recent Connections" = "最近连接";
+"File \"%@\" ready from %@" = "文件「%@」已从 %@ 接收";
+"%d files ready from %@" = "%d 个文件已从 %@ 接收";
+"File Transfer & Clipboard Sync" = "文件传输与剪贴板同步";
+"Auto Clipboard & File Sync" = "剪贴板与文件自动同步";
+"Use Ctrl+C / Ctrl+V on Mac" = "Mac 使用 Ctrl+C / Ctrl+V 复制粘贴";
+"Syncing %@ to %@…" = "正在同步 %@ 至 %@…";
+"Syncing %d file(s) to %@…" = "正在同步 %d 个文件至 %@…";
+"%d items selected" = "已选择 %d 项";

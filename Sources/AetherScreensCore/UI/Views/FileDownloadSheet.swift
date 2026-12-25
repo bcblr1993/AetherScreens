@@ -2,12 +2,18 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct FileDownloadSheet: View {
+    @Environment(\.aetherTheme) private var themeSnapshot
+    @Environment(\.colorScheme) private var colorScheme
     @ObservedObject var viewModel: SessionViewModel
     @Environment(\.dismiss) private var dismiss
     @State private var remotePath = ""
     @State private var destination: URL?
     @State private var selectingFolder = false
     @FocusState private var pathFocused: Bool
+
+    private var tokens: AetherThemeTokens {
+        themeSnapshot.tokens(for: colorScheme)
+    }
 
     init(viewModel: SessionViewModel) {
         self.viewModel = viewModel
@@ -18,89 +24,32 @@ struct FileDownloadSheet: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                Text(AppLocalization.string("Receive File or Folder")).font(.title2.bold())
-                Text(viewModel.device.name).font(.subheadline).foregroundStyle(.secondary)
+                headerView
 
                 if viewModel.isRDP {
-                    VStack(alignment: .leading, spacing: 14) {
-                        HStack(spacing: 8) {
-                            Image(systemName: "arrow.down.circle.fill")
-                                .foregroundStyle(.blue)
-                                .font(.title3)
-                            Text(AppLocalization.string("Receive Files from Windows"))
-                                .font(.headline)
-                        }
-                        Text(AppLocalization.string("In Windows, press Ctrl+C or right-click Copy on any file or folder. AetherScreens will download it to your Mac in real time."))
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-
-                        Button {
-                            viewModel.sendCommandShortcut("c")
-                        } label: {
-                            Label(AppLocalization.string("Copy Selected Files in Windows"), systemImage: "doc.on.doc")
-                        }
-                        .buttonStyle(.borderedProminent)
-
-                        Divider().padding(.vertical, 4)
-
-                        HStack {
-                            Text(AppLocalization.string("Received Files")).font(.subheadline.bold())
-                            Spacer()
-                            Button {
-                                viewModel.revealDownloadedFiles()
-                            } label: {
-                                Label(AppLocalization.string("Show in Finder"), systemImage: "folder")
-                            }
-                            .buttonStyle(.bordered)
-                        }
-
-                        if viewModel.downloadedRemoteFiles.isEmpty {
-                            Text(AppLocalization.string("No files received yet in this session."))
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        } else {
-                            ForEach(viewModel.downloadedRemoteFiles, id: \.self) { url in
-                                HStack {
-                                    Image(systemName: "doc.fill")
-                                        .foregroundStyle(.blue)
-                                    Text(url.lastPathComponent)
-                                        .lineLimit(1)
-                                        .truncationMode(.middle)
-                                    Spacer()
-                                    Button {
-                                        #if canImport(AppKit)
-                                        NSWorkspace.shared.activateFileViewerSelecting([url])
-                                        #endif
-                                    } label: {
-                                        Image(systemName: "arrow.up.right.square")
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-                                .padding(8)
-                                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
-                                #if canImport(AppKit)
-                                .draggable(url)
-                                #endif
-                            }
-                        }
-                    }
+                    rdpReceiveSection
                 } else {
-                    TextField(AppLocalization.string("Remote File or Folder"), text: $remotePath)
-                        .textFieldStyle(.roundedBorder)
-                        .focused($pathFocused)
-                        #if canImport(UIKit)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .submitLabel(.done)
-                        #endif
-                        .onSubmit { pathFocused = false }
-                        .accessibilityIdentifier("file-download-source")
+                    AetherFieldContainer(
+                        label: AppLocalization.string("Remote File or Folder"),
+                        tokens: tokens,
+                        isEmphasized: pathFocused
+                    ) {
+                        TextField(AppLocalization.string("Remote File or Folder"), text: $remotePath)
+                            .focused($pathFocused)
+                            #if canImport(UIKit)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .submitLabel(.done)
+                            #endif
+                            .onSubmit { pathFocused = false }
+                            .accessibilityIdentifier("file-download-source")
+                    }
 
-                    VStack(alignment: .leading, spacing: 6) {
+                    VStack(alignment: .leading, spacing: 8) {
                         HStack {
                             Text(AppLocalization.string("Quick Path Prefixes"))
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(tokens.inkMutedColor)
                             Spacer()
                             let recents = FileTransferHistoryStore.shared.recentDownloadPaths
                             if !recents.isEmpty {
@@ -113,7 +62,8 @@ struct FileDownloadSheet: View {
                                     }
                                 } label: {
                                     Label(AppLocalization.string("Recent"), systemImage: "clock")
-                                        .font(.caption)
+                                        .font(.system(size: 11.5, weight: .medium))
+                                        .foregroundStyle(tokens.inkMutedColor)
                                 }
                                 .menuStyle(.borderlessButton)
                                 .accessibilityIdentifier("file-download-recent-menu")
@@ -123,15 +73,22 @@ struct FileDownloadSheet: View {
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 8) {
                                 ForEach(FileTransferPresetLocation.standardPresets) { preset in
+                                    let isSelected = remotePath.hasPrefix(preset.path)
                                     Button {
                                         remotePath = preset.path.hasSuffix("/") ? preset.path : "\(preset.path)/"
                                         pathFocused = true
                                     } label: {
                                         Label(AppLocalization.string(preset.titleKey), systemImage: preset.systemIcon)
-                                            .font(.caption)
+                                            .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
+                                            .foregroundStyle(isSelected ? .white : tokens.inkPrimaryColor)
+                                            .padding(.horizontal, 10)
+                                            .frame(height: 28)
+                                            .background(isSelected ? tokens.ctaColor : tokens.chipColor, in: Capsule())
+                                            .overlay(
+                                                Capsule().strokeBorder(isSelected ? Color.clear : tokens.chipBorderColor, lineWidth: 0.8)
+                                            )
                                     }
-                                    .buttonStyle(.bordered)
-                                    .tint(remotePath.hasPrefix(preset.path) ? .blue : .secondary)
+                                    .buttonStyle(.plain)
                                     .accessibilityIdentifier("file-download-preset-\(preset.id)")
                                 }
                             }
@@ -139,45 +96,54 @@ struct FileDownloadSheet: View {
                     }
 
                     folderPickerCard
-                    Text(AppLocalization.string("Choose an existing local folder. Existing files are never replaced; choose another folder if a name already exists."))
-                        .font(.caption).foregroundStyle(.secondary)
-                    Text(AppLocalization.string("Up to 1 GB and 1,024 items per transfer. Symbolic links are not supported."))
-                        .font(.caption).foregroundStyle(.secondary)
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(AppLocalization.string("Choose an existing local folder. Existing files are never replaced; choose another folder if a name already exists."))
+                            .font(.system(size: 11))
+                            .foregroundStyle(tokens.inkMutedColor)
+                        Text(AppLocalization.string("Up to 1 GB and 1,024 items per transfer. Symbolic links are not supported."))
+                            .font(.system(size: 11))
+                            .foregroundStyle(tokens.inkMutedColor.opacity(0.85))
+                    }
+
                     if let notice = viewModel.fileDownloadNotice {
-                        Text(notice).font(.callout).foregroundStyle(.red)
+                        Text(notice)
+                            .font(.system(size: 12))
+                            .foregroundStyle(.red)
                             .accessibilityIdentifier("file-download-error")
                     }
                 }
             }
-            .padding(24)
+            .padding(22)
         }
+        .background(tokens.stageColor)
         .scrollBounceBehavior(.basedOnSize)
         .scrollDismissesKeyboard(.interactively)
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            if viewModel.isRDP {
-                HStack {
-                    Spacer()
-                    Button {
-                        dismiss()
-                    } label: {
-                        actionTitle("Done")
+            Group {
+                if viewModel.isRDP {
+                    HStack {
+                        Spacer()
+                        Button { dismiss() } label: { actionTitle("Done") }
+                            .buttonStyle(AetherPrimaryCapsuleButtonStyle(tokens: tokens))
                     }
-                    .buttonStyle(.borderedProminent)
+                } else {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 10) { Spacer(minLength: 0); cancelButton; receiveButton }
+                        VStack(alignment: .trailing, spacing: 8) { receiveButton; cancelButton }
+                            .frame(maxWidth: .infinity, alignment: .trailing)
+                    }
                 }
-                .padding(.horizontal, 24).padding(.vertical, 12)
-                .background(.regularMaterial)
-            } else {
-                ViewThatFits(in: .horizontal) {
-                    HStack { Spacer(minLength: 0); cancelButton; receiveButton }
-                    VStack(alignment: .trailing) { receiveButton; cancelButton }
-                        .frame(maxWidth: .infinity, alignment: .trailing)
-                }
-                .padding(.horizontal, 24).padding(.vertical, 12)
-                .background(.regularMaterial)
+            }
+            .padding(.horizontal, 22)
+            .padding(.vertical, 12)
+            .background(tokens.panelColor)
+            .overlay(alignment: .top) {
+                Rectangle().fill(tokens.panelBorderColor).frame(height: 0.75)
             }
         }
         #if os(macOS)
-        .frame(width: 440, height: 400)
+        .frame(width: 500, height: 420)
         #else
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
@@ -189,11 +155,111 @@ struct FileDownloadSheet: View {
             }
         }
     }
+
+    private var headerView: some View {
+        HStack(spacing: 12) {
+            ZStack {
+                Circle()
+                    .fill(tokens.ctaColor.opacity(0.14))
+                    .frame(width: 38, height: 38)
+                Image(systemName: "arrow.down.doc.fill")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(tokens.ctaColor)
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(AppLocalization.string("Receive File or Folder"))
+                    .font(.system(size: 17, weight: .bold))
+                    .foregroundStyle(tokens.inkPrimaryColor)
+                Text(viewModel.device.name)
+                    .font(.system(size: 12))
+                    .foregroundStyle(tokens.inkMutedColor)
+            }
+        }
+    }
+
+    private var rdpReceiveSection: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(AppLocalization.string("Receive Files from Windows"))
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundStyle(tokens.inkPrimaryColor)
+                Text(AppLocalization.string("In Windows, press Ctrl+C or right-click Copy on any file or folder. AetherScreens will download it to your Mac in real time."))
+                    .font(.system(size: 12))
+                    .foregroundStyle(tokens.inkMutedColor)
+                Button {
+                    viewModel.sendCommandShortcut("c")
+                } label: {
+                    Label(AppLocalization.string("Copy Selected Files in Windows"), systemImage: "doc.on.doc")
+                }
+                .buttonStyle(AetherPrimaryCapsuleButtonStyle(tokens: tokens))
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(tokens.panelColor, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(tokens.panelBorderColor, lineWidth: 0.85)
+            )
+
+            HStack {
+                Text(AppLocalization.string("Received Files"))
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(tokens.inkPrimaryColor)
+                Spacer()
+                Button {
+                    viewModel.revealDownloadedFiles()
+                } label: {
+                    Label(AppLocalization.string("Show in Finder"), systemImage: "folder")
+                }
+                .buttonStyle(AetherSecondaryCapsuleButtonStyle(tokens: tokens))
+            }
+
+            if viewModel.downloadedRemoteFiles.isEmpty {
+                Text(AppLocalization.string("No files received yet in this session."))
+                    .font(.system(size: 12))
+                    .foregroundStyle(tokens.inkMutedColor)
+            } else {
+                ForEach(viewModel.downloadedRemoteFiles, id: \.self) { url in
+                    HStack(spacing: 10) {
+                        Image(systemName: "doc.fill")
+                            .foregroundStyle(tokens.ctaColor)
+                        Text(url.lastPathComponent)
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(tokens.inkPrimaryColor)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Spacer()
+                        Button {
+                            #if canImport(AppKit)
+                            NSWorkspace.shared.activateFileViewerSelecting([url])
+                            #endif
+                        } label: {
+                            Image(systemName: "arrow.up.right.square")
+                                .foregroundStyle(tokens.inkMutedColor)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(10)
+                    .background(tokens.panelColor, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .strokeBorder(tokens.panelBorderColor, lineWidth: 0.8)
+                    )
+                    #if canImport(AppKit)
+                    .draggable(url)
+                    #endif
+                }
+            }
+        }
+    }
+
     private var cancelButton: some View {
         Button { dismiss() } label: { actionTitle("Cancel") }
-            .buttonStyle(.bordered).keyboardShortcut(.cancelAction)
+            .buttonStyle(AetherSecondaryCapsuleButtonStyle(tokens: tokens))
+            .keyboardShortcut(.cancelAction)
             .accessibilityIdentifier("file-download-cancel")
     }
+
     private var receiveButton: some View {
         Button {
             guard let destination else { return }
@@ -201,17 +267,16 @@ struct FileDownloadSheet: View {
             FileTransferHistoryStore.shared.recordDownloadPath(remotePath)
             viewModel.beginFileDownload(remotePath: remotePath, destination: destination) { dismiss() }
         } label: { actionTitle("Receive") }
-        .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
-        .accessibilityIdentifier("file-download-start")
-        .disabled(destination == nil || remotePath.isEmpty || !viewModel.canStartFileDownload)
+            .buttonStyle(AetherPrimaryCapsuleButtonStyle(tokens: tokens))
+            .keyboardShortcut(.defaultAction)
+            .accessibilityIdentifier("file-download-start")
+            .disabled(destination == nil || remotePath.isEmpty || !viewModel.canStartFileDownload)
     }
+
     @ViewBuilder
     private func actionTitle(_ key: String) -> some View {
         Text(AppLocalization.string(key))
             .fixedSize(horizontal: true, vertical: false)
-            #if canImport(UIKit)
-            .frame(minWidth: 64, minHeight: 44)
-            #endif
     }
 
     private var folderPickerCard: some View {
@@ -222,13 +287,17 @@ struct FileDownloadSheet: View {
                 Spacer()
                 if destination != nil {
                     Image(systemName: "checkmark.circle.fill")
-                        .foregroundColor(.green)
+                        .font(.system(size: 16))
+                        .foregroundStyle(tokens.ctaColor)
                 }
             }
-            .padding(12)
+            .padding(13)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(folderCardBackground)
-            .overlay(folderCardBorder)
+            .background(tokens.panelColor, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(tokens.panelBorderColor, lineWidth: 0.9)
+            )
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("file-download-select")
@@ -237,31 +306,22 @@ struct FileDownloadSheet: View {
     private var folderIcon: some View {
         let hasFolder = destination != nil
         return Image(systemName: "folder.fill")
-            .font(.title2)
-            .foregroundStyle(hasFolder ? Color.blue : Color.secondary)
+            .font(.system(size: 20, weight: .semibold))
+            .foregroundStyle(hasFolder ? tokens.ctaColor : tokens.inkMutedColor)
     }
 
     private var folderTextContent: some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(destination?.lastPathComponent ?? AppLocalization.string("Choose Save Folder"))
-                .font(.headline)
+                .font(.system(size: 13.5, weight: .semibold))
+                .foregroundStyle(tokens.inkPrimaryColor)
                 .lineLimit(1)
                 .truncationMode(.middle)
             Text(destination?.path ?? AppLocalization.string("Select destination on local device"))
-                .font(.caption)
-                .foregroundStyle(.secondary)
+                .font(.system(size: 11, design: .monospaced))
+                .foregroundStyle(tokens.inkMutedColor)
                 .lineLimit(1)
                 .truncationMode(.middle)
         }
-    }
-
-    private var folderCardBackground: some View {
-        RoundedRectangle(cornerRadius: 10, style: .continuous)
-            .fill(Color.secondary.opacity(0.08))
-    }
-
-    private var folderCardBorder: some View {
-        RoundedRectangle(cornerRadius: 10, style: .continuous)
-            .strokeBorder(Color.secondary.opacity(0.2), lineWidth: 1)
     }
 }
