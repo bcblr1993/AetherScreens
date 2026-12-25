@@ -1,7 +1,9 @@
 import SwiftUI
 
-/// Real-time diagnostic log inspector for troubleshooting network, RFB handshake, and authentication.
+/// Real-time diagnostic log inspector styled with the active Aether theme tokens.
 public struct DiagnosticLogView: View {
+    @Environment(\.aetherTheme) private var themeSnapshot
+    @Environment(\.colorScheme) private var colorScheme
     @ObservedObject private var languageSettings = AppLanguageSettings.shared
     @ObservedObject private var logger = AppLogger.shared
     @Environment(\.dismiss) private var dismiss
@@ -12,6 +14,10 @@ public struct DiagnosticLogView: View {
     @State private var copiedNotice: Bool = false
 
     public init() {}
+
+    private var tokens: AetherThemeTokens {
+        themeSnapshot.tokens(for: colorScheme)
+    }
 
     public var filteredEntries: [AppLogger.LogEntry] {
         logger.entries.filter { entry in
@@ -30,27 +36,34 @@ public struct DiagnosticLogView: View {
         NavigationStack {
             VStack(spacing: 0) {
                 // Filter and Search Bar
-                HStack(spacing: 12) {
-                    HStack {
+                HStack(spacing: 10) {
+                    HStack(spacing: 6) {
                         Image(systemName: "magnifyingglass")
-                            .foregroundColor(.secondary)
+                            .font(.system(size: 12))
+                            .foregroundStyle(tokens.inkMutedColor)
                         TextField(AppLocalization.string("Filter logs..."), text: $filterText)
                             .textFieldStyle(.plain)
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(tokens.inkPrimaryColor)
                         if !filterText.isEmpty {
                             Button {
                                 filterText = ""
                             } label: {
                                 Image(systemName: "xmark.circle.fill")
-                                    .foregroundColor(.secondary)
-                                    .frame(minWidth: 28, minHeight: 28)
+                                    .foregroundStyle(tokens.inkMutedColor)
+                                    .frame(minWidth: 24, minHeight: 24)
                             }
                             .buttonStyle(.plain)
                             .accessibilityLabel(AppLocalization.string("Clear filter"))
                         }
                     }
-                    .padding(6)
-                    .background(Color.primary.opacity(0.06))
-                    .cornerRadius(8)
+                    .padding(.horizontal, 10)
+                    .frame(height: 30)
+                    .background(tokens.stageColor, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .strokeBorder(tokens.panelBorderColor, lineWidth: 0.85)
+                    )
 
                     if !categories.isEmpty {
                         Picker(AppLocalization.string("Category"), selection: $selectedCategory) {
@@ -74,9 +87,10 @@ public struct DiagnosticLogView: View {
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 10)
-                .background(Color.primary.opacity(0.03))
-
-                Divider()
+                .background(tokens.panelColor)
+                .overlay(alignment: .bottom) {
+                    Rectangle().fill(tokens.panelBorderColor).frame(height: 0.75)
+                }
 
                 // Log Output Terminal Window
                 ScrollViewReader { proxy in
@@ -85,33 +99,34 @@ public struct DiagnosticLogView: View {
                             if entries.isEmpty {
                                 Text(AppLocalization.string("No log entries match the current filter."))
                                     .font(.system(size: 12, design: .monospaced))
-                                    .foregroundColor(.white.opacity(0.65))
+                                    .foregroundStyle(.white.opacity(0.60))
                                     .padding(20)
                             } else {
                                 ForEach(entries) { entry in
                                     HStack(alignment: .top, spacing: 8) {
                                         Text(entry.formattedTime)
                                             .font(.system(size: 11, design: .monospaced))
-                                            .foregroundColor(.white.opacity(0.55))
+                                            .monospacedDigit()
+                                            .foregroundStyle(.white.opacity(0.50))
 
                                         Text("[\(entry.category)]")
-                                            .font(.system(size: 11, weight: .bold, design: .monospaced))
-                                            .foregroundColor(.accentColor)
+                                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                                            .foregroundStyle(tokens.ctaColor)
 
                                         Text(entry.message)
                                             .font(.system(size: 11, design: .monospaced))
-                                            .foregroundColor(colorForLevel(entry.level))
+                                            .foregroundStyle(colorForLevel(entry.level))
                                             .textSelection(.enabled)
                                     }
                                     .id(entry.id)
-                                    .padding(.horizontal, 12)
+                                    .padding(.horizontal, 14)
                                     .padding(.vertical, 2)
                                 }
                             }
                         }
                         .padding(.vertical, 8)
                     }
-                    .background(Color(red: 0.08, green: 0.08, blue: 0.1))
+                    .background(Color(red: 0.055, green: 0.06, blue: 0.075))
                     .onChange(of: logger.entries.count) { _, _ in
                         if let lastId = entries.last?.id {
                             proxy.scrollTo(lastId, anchor: .bottom)
@@ -119,20 +134,18 @@ public struct DiagnosticLogView: View {
                     }
                 }
 
-                Divider()
-
                 // Bottom Action Toolbar
-                HStack {
+                HStack(spacing: 10) {
                     Text(AppLocalization.format("%d events", entries.count))
-                        .font(.system(size: 12))
-                        .foregroundColor(.secondary)
+                        .font(.system(size: 12).monospacedDigit())
+                        .foregroundStyle(tokens.inkMutedColor)
 
                     Spacer()
 
                     if copiedNotice {
                         Text(AppLocalization.string("Copied to Clipboard!"))
                             .font(.system(size: 12, weight: .semibold))
-                            .foregroundColor(.green)
+                            .foregroundStyle(Color(red: 0.19, green: 0.82, blue: 0.35))
                             .transition(.opacity)
                     }
 
@@ -141,29 +154,33 @@ public struct DiagnosticLogView: View {
                     } label: {
                         Label(AppLocalization.string("Copy Logs"), systemImage: "doc.on.doc")
                     }
+                    .buttonStyle(AetherSecondaryCapsuleButtonStyle(tokens: tokens))
 
                     Button(role: .destructive) {
                         logger.clear()
                     } label: {
                         Label(AppLocalization.string("Clear"), systemImage: "trash")
                     }
+                    .buttonStyle(AetherSecondaryCapsuleButtonStyle(tokens: tokens))
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 10)
-                .background(Color.primary.opacity(0.04))
+                .background(tokens.panelColor)
+                .overlay(alignment: .top) {
+                    Rectangle().fill(tokens.panelBorderColor).frame(height: 0.75)
+                }
             }
-            #if os(macOS)
-            .background(Color(nsColor: .windowBackgroundColor))
-            #endif
+            .background(tokens.stageColor)
             .navigationTitle(AppLocalization.string("Diagnostic Logs"))
             #if canImport(UIKit)
             .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
+                ToolbarItem(placement: .confirmationAction) {
                     Button(AppLocalization.string("Close")) {
                         dismiss()
                     }
+                    .buttonStyle(AetherPrimaryCapsuleButtonStyle(tokens: tokens))
                 }
             }
         }
@@ -175,10 +192,10 @@ public struct DiagnosticLogView: View {
 
     private func colorForLevel(_ level: AppLogger.LogLevel) -> Color {
         switch level {
-        case .debug: return .gray
-        case .info: return .white
-        case .warning: return .yellow
-        case .error: return Color(red: 1.0, green: 0.4, blue: 0.4)
+        case .debug: return .white.opacity(0.55)
+        case .info: return .white.opacity(0.92)
+        case .warning: return Color(red: 1.0, green: 0.78, blue: 0.30)
+        case .error: return Color(red: 1.0, green: 0.42, blue: 0.42)
         }
     }
 

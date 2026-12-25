@@ -246,6 +246,7 @@ public final class MetalScreenRenderer: NSObject, MTKViewDelegate, @unchecked Se
     }
 
     /// Staging buffers live until command completion; the private texture is written only by ordered GPU commands.
+    /// Packs all dirty regions into a single aligned staging buffer lease per frame to minimize pool locking and Metal bindings.
     @discardableResult
     func encodeFramebufferUpload(framebuffer: Framebuffer, commandBuffer: MTLCommandBuffer, shouldUpload: Bool = true) -> Int? {
         lock.lock()
@@ -253,11 +254,12 @@ public final class MetalScreenRenderer: NSObject, MTKViewDelegate, @unchecked Se
         let previousRevision = uploadedRevision
         let previousFramebuffer = textureFramebuffer
         lock.unlock()
-        var pending: [(buffer: MTLBuffer, region: CGRect, stride: Int)] = []
+        var batchedBuffer: MTLBuffer?
+        var pending: [(offset: Int, region: CGRect, stride: Int)] = []
         var submitted = false
         defer {
-            // Before encoding, failed preparations can return their unused leases.
-            if !submitted { for upload in pending { uploadBuffers.recycle(upload.buffer) } }
+            // Before encoding, failed preparations can return their unused lease.
+            if !submitted, let buffer = batchedBuffer { uploadBuffers.recycle(buffer) }
         }
         var nextRevision: UInt64?
         var failed = false
@@ -274,46 +276,65 @@ public final class MetalScreenRenderer: NSObject, MTKViewDelegate, @unchecked Se
             guard target != nil else { failed = true; return }
             guard recreate || shouldUpload else { return }
             let regions = recreate ? [CGRect(x: 0, y: 0, width: width, height: height)] : changes
+            guard !regions.isEmpty else {
+                nextRevision = revision
+                return
+            }
+
+            var layout: [(offset: Int, region: CGRect, rowBytes: Int, stride: Int, width: Int, height: Int)] = []
+            layout.reserveCapacity(regions.count)
+            var totalBytes = 0
             for region in regions {
                 let regionWidth = Int(region.width)
                 let regionHeight = Int(region.height)
                 let rowBytes = regionWidth * 4
-                // Conservative alignment supports both Apple and discrete Mac GPUs.
+                // Conservative 256-byte row alignment supports both Apple and discrete Mac GPUs.
                 let stride = (rowBytes + 255) & ~255
-                guard let buffer = uploadBuffers.take(length: stride * regionHeight) else {
-                    failed = true; return
-                }
-                if Int(region.minX) == 0 && regionWidth == width && stride == rowBytes {
-                    memcpy(buffer.contents(),
-                           base.advanced(by: Int(region.minY) * width * 4),
-                           stride * regionHeight)
+                let regionBytes = stride * regionHeight
+                let alignedOffset = (totalBytes + 255) & ~255
+                layout.append((alignedOffset, region, rowBytes, stride, regionWidth, regionHeight))
+                totalBytes = alignedOffset + regionBytes
+            }
+
+            guard let buffer = uploadBuffers.take(length: totalBytes) else {
+                failed = true; return
+            }
+            batchedBuffer = buffer
+            let dstBase = buffer.contents()
+            for entry in layout {
+                let entryDst = dstBase.advanced(by: entry.offset)
+                let minX = Int(entry.region.minX)
+                let minY = Int(entry.region.minY)
+                if minX == 0 && entry.width == width && entry.stride == entry.rowBytes {
+                    memcpy(entryDst,
+                           base.advanced(by: minY * width * 4),
+                           entry.stride * entry.height)
                 } else {
-                    for row in 0..<regionHeight {
-                        memcpy(buffer.contents().advanced(by: row * stride),
-                               base.advanced(by: ((Int(region.minY) + row) * width + Int(region.minX)) * 4), rowBytes)
+                    for row in 0..<entry.height {
+                        memcpy(entryDst.advanced(by: row * entry.stride),
+                               base.advanced(by: ((minY + row) * width + minX) * 4), entry.rowBytes)
                     }
                 }
-                pending.append((buffer, region, stride))
+                pending.append((entry.offset, entry.region, entry.stride))
             }
             nextRevision = revision
         }
         guard !failed, let target else { return nil }
-        guard !pending.isEmpty else { return 0 }
+        guard !pending.isEmpty, let buffer = batchedBuffer else { return 0 }
         guard let encoder = commandBuffer.makeBlitCommandEncoder() else { return nil }
         var pixelBytes = 0
         for upload in pending {
             let region = upload.region
-            encoder.copy(from: upload.buffer, sourceOffset: 0, sourceBytesPerRow: upload.stride, sourceBytesPerImage: 0,
+            encoder.copy(from: buffer, sourceOffset: upload.offset, sourceBytesPerRow: upload.stride, sourceBytesPerImage: 0,
                          sourceSize: MTLSize(width: Int(region.width), height: Int(region.height), depth: 1),
                          to: target, destinationSlice: 0, destinationLevel: 0,
                          destinationOrigin: MTLOrigin(x: Int(region.minX), y: Int(region.minY), z: 0))
             pixelBytes += Int(region.width * region.height) * 4
         }
         encoder.endEncoding()
-        let completedBuffers = pending.map(\.buffer)
         let pool = uploadBuffers
         commandBuffer.addCompletedHandler { _ in
-            for buffer in completedBuffers { pool.recycle(buffer) }
+            pool.recycle(buffer)
         }
         submitted = true
         lock.lock()

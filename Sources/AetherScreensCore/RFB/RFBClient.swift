@@ -1591,9 +1591,9 @@ public final class RFBClient: @unchecked Sendable {
                 self.wheelScheduleGeneration = generation
                 self.nextWheelDeadline = .now()
             }
-            let earliest = DispatchTime.now() + .milliseconds(25)
+            let earliest = DispatchTime.now() + .milliseconds(12)
             let deadline = self.nextWheelDeadline > earliest ? self.nextWheelDeadline : earliest
-            self.nextWheelDeadline = deadline + .milliseconds(16)
+            self.nextWheelDeadline = deadline + .milliseconds(8)
             self.queue.asyncAfter(deadline: deadline) { [weak self, weak connection] in
                 guard let self = self, let connection = connection, self.connection === connection else { return }
                 // Completion runs outside inputLock, after both pulse packets are queued.

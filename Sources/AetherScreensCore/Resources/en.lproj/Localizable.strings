@@ -961,3 +961,6 @@
 "Syncing %@ to %@…" = "Syncing %@ to %@…";
 "Syncing %d file(s) to %@…" = "Syncing %d file(s) to %@…";
 "%d items selected" = "%d items selected";
+"Pull Remote Clipboard" = "Pull Remote Clipboard";
+"Copy Address" = "Copy Address";
+"Address copied" = "Address copied";

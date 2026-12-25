@@ -1210,6 +1210,19 @@ public struct DeviceListView: View {
         }
 
         Button {
+            let address = "\(device.host):\(device.port)"
+            #if canImport(UIKit)
+            UIPasteboard.general.string = address
+            #elseif canImport(AppKit)
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(address, forType: .string)
+            #endif
+            viewModel.statusNotice = "Address copied"
+        } label: {
+            Label(AppLocalization.string("Copy Address"), systemImage: "doc.on.doc")
+        }
+
+        Button {
             let link = ConnectionLink.savedURL(for: device.id).absoluteString
             #if canImport(UIKit)
             UIPasteboard.general.string = link

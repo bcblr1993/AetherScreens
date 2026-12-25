@@ -253,9 +253,6 @@ public struct DeviceCardView: View {
             #endif
         }
         .onHover { hovering in
-            if hovering {
-                onSelect?()
-            }
             if reduceMotion {
                 isHovered = hovering
             } else {

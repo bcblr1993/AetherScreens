@@ -4,9 +4,15 @@ import UIKit
 #endif
 
 public struct KeyboardToolbarSettingsView: View {
+    @Environment(\.aetherTheme) private var themeSnapshot
+    @Environment(\.colorScheme) private var colorScheme
     @ObservedObject private var languageSettings = AppLanguageSettings.shared
     @Binding var configuration: KeyboardToolbarConfiguration
     @Environment(\.dismiss) private var dismiss
+
+    private var tokens: AetherThemeTokens {
+        themeSnapshot.tokens(for: colorScheme)
+    }
 
     public init(configuration: Binding<KeyboardToolbarConfiguration>) { _configuration = configuration }
     private var availablePositions: [KeyboardToolbarConfiguration.Position] {
@@ -89,6 +95,7 @@ public struct KeyboardToolbarSettingsView: View {
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button(AppLocalization.string("Done")) { dismiss() }
+                        .buttonStyle(AetherPrimaryCapsuleButtonStyle(tokens: tokens))
                 }
             }
             #if os(macOS)

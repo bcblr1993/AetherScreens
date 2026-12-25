@@ -8,10 +8,10 @@ struct SessionTopBarAutoHide: Equatable {
     private enum PointerZone: Equatable { case revealing, onBar, elsewhere }
 
     /// Pointer distance from the top edge that starts revealing a hidden bar.
-    static let revealZone: CGFloat = 6
+    static let revealZone: CGFloat = 10
     /// Pointer distance from the top edge that keeps a revealed bar visible (covers the bar itself).
     static let retainZone: CGFloat = 64
-    static let revealDelay: Double = 0.3
+    static let revealDelay: Double = 0.18
     static let hideDelay: Double = 1.5
 
     private(set) var isRevealed = true

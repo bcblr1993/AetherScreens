@@ -147,7 +147,8 @@ final class MacNativeInputTests: XCTestCase {
         view.rightMouseDragged(with: try event(.rightMouseDragged))
         view.releaseRemoteInput()
         view.releaseRemoteInput()
-        XCTAssertEqual(masks, [.left, [.left, .right], .right, .right, []])
+        // Duplicate rightMouseDragged at the identical coordinate and button mask is deduplicated.
+        XCTAssertEqual(masks, [.left, [.left, .right], .right, []])
         masks.removeAll()
         let middle = try XCTUnwrap(CGEvent(mouseEventSource: nil, mouseType: .otherMouseDown,
             mouseCursorPosition: CGPoint(x: 100, y: 200), mouseButton: .center))

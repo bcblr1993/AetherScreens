@@ -687,17 +687,21 @@ public struct RemoteDesktopView: View {
     private var connectionRetryAction: some View {
         Button { viewModel.reconnectSession() } label: {
             Text(AppLocalization.string("Retry Connection"))
+                #if canImport(UIKit)
                 .frame(minHeight: 44)
+                #endif
         }
-            .buttonStyle(.borderedProminent)
+        .buttonStyle(AetherPrimaryCapsuleButtonStyle(tokens: hudTokens))
     }
 
     private var connectionPasswordAction: some View {
         Button { viewModel.isPromptingPassword = true } label: {
             Label(AppLocalization.string("Enter Password"), systemImage: "key.fill")
+                #if canImport(UIKit)
                 .frame(minHeight: 44)
+                #endif
         }
-        .buttonStyle(.bordered)
+        .buttonStyle(AetherSecondaryCapsuleButtonStyle(tokens: hudTokens))
     }
 
     private var connectionStatusContent: some View {
@@ -779,7 +783,7 @@ public struct RemoteDesktopView: View {
                 VStack(spacing: 8) {
                     ProgressView(value: progress.current, total: progress.total)
                         .progressViewStyle(.linear)
-                        .tint(.blue)
+                        .tint(hudTokens.ctaColor)
                         .frame(maxWidth: .infinity)
 
                     Text(AppLocalization.format("Received %.1f MB / %.1f MB (%.0f%%)", progress.current, progress.total, (progress.current / progress.total) * 100))
@@ -795,9 +799,12 @@ public struct RemoteDesktopView: View {
             }
         }
         .padding(24)
-        .background(.ultraThinMaterial)
-        .cornerRadius(16)
-        .shadow(color: .black.opacity(0.4), radius: 20)
+        .background(hudTokens.panelColor.opacity(0.90), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(hudTokens.chipBorderColor.opacity(0.7), lineWidth: 0.85)
+        )
+        .shadow(color: .black.opacity(0.42), radius: 22, y: 8)
         .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.95)))
     }
 
@@ -828,11 +835,10 @@ public struct RemoteDesktopView: View {
                 }
             } label: {
                 Image(systemName: "xmark")
-                    .font(.system(size: 12, weight: .bold))
-                    .foregroundColor(.white)
-                    .frame(width: 32, height: 32)
-                    .background(Color.black.opacity(0.65))
-                    .clipShape(Circle())
+                    .font(.system(size: 11.5, weight: .bold))
+                    .foregroundStyle(.white.opacity(0.92))
+                    .frame(width: 28, height: 28)
+                    .background(Color.white.opacity(0.10), in: Circle())
                     #if canImport(UIKit)
                     .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
@@ -840,26 +846,31 @@ public struct RemoteDesktopView: View {
             }
             .accessibilityLabel(AppLocalization.string("Disconnect"))
 
-            // Machine Name & State Dot
+            // Machine Name & State Dot (borderless inline inside the single-layer control island)
             HStack(spacing: 6) {
                 Circle()
-                    .fill(viewModel.sessionState == .connected ? Color.green : Color.orange)
-                    .frame(width: 8, height: 8)
+                    .fill(viewModel.sessionState == .connected ? Color(red: 0.19, green: 0.82, blue: 0.35) : Color.orange)
+                    .frame(width: 7, height: 7)
                 Text(sessionTitle)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundColor(.white)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.94))
                     .lineLimit(1)
                     .frame(maxWidth: sessionNameWidth(availableWidth: availableWidth), alignment: .leading)
                     .accessibilityLabel(sessionTitle)
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(Color.black.opacity(0.65))
-            .clipShape(Capsule())
+            .padding(.horizontal, 4)
 
             #if os(macOS)
             if sessionPrefs.showPerformanceHUD {
-                PerformanceHUDView(metrics: viewModel.metrics, isTailscale: viewModel.device.isTailscaleNode)
+                Rectangle()
+                    .fill(Color.white.opacity(0.14))
+                    .frame(width: 0.75, height: 14)
+                    .padding(.horizontal, 2)
+                PerformanceHUDView(
+                    metrics: viewModel.metrics,
+                    isTailscale: viewModel.device.isTailscaleNode,
+                    embeddedInDarkBar: true
+                )
             }
             #endif
 
@@ -895,6 +906,15 @@ public struct RemoteDesktopView: View {
                 }
 
                 Divider()
+
+                if !viewModel.isRDP {
+                    Button {
+                        viewModel.client.requestRemoteClipboardRefresh()
+                    } label: {
+                        Label(AppLocalization.string("Pull Remote Clipboard"), systemImage: "arrow.down.doc.on.clipboard")
+                    }
+                    .disabled(viewModel.sessionState != .connected)
+                }
 
                 Toggle(AppLocalization.string("Auto Clipboard & File Sync"), isOn: $viewModel.isAutoClipboardSyncEnabled)
                 if !viewModel.isRDP {

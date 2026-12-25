@@ -1,17 +1,37 @@
 import SwiftUI
 
-/// Screens-style performance diagnostic badge displaying real-time FPS, Latency, and Throughput.
+/// Compact performance diagnostic badge displaying real-time FPS, TCP RTT, and throughput with tabular digits.
 public struct PerformanceHUDView: View {
+    @Environment(\.aetherTheme) private var themeSnapshot
+    @Environment(\.colorScheme) private var colorScheme
     @ObservedObject private var languageSettings = AppLanguageSettings.shared
     @ObservedObject public var metrics: PerformanceMetrics
     @State private var isExpanded: Bool = false
     @State private var samplingStart = Date()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     public let isTailscale: Bool
+    public let embeddedInDarkBar: Bool
 
-    public init(metrics: PerformanceMetrics = .shared, isTailscale: Bool = false) {
+    public init(metrics: PerformanceMetrics = .shared, isTailscale: Bool = false, embeddedInDarkBar: Bool = false) {
         self.metrics = metrics
         self.isTailscale = isTailscale
+        self.embeddedInDarkBar = embeddedInDarkBar
+    }
+
+    private var hudTokens: AetherThemeTokens {
+        themeSnapshot.study.resolveTokens(position: themeSnapshot.spectrumPosition, isDark: true)
+    }
+
+    private var primaryInk: Color {
+        embeddedInDarkBar ? .white.opacity(0.92) : .primary
+    }
+
+    private var secondaryInk: Color {
+        embeddedInDarkBar ? .white.opacity(0.58) : .secondary
+    }
+
+    private var dividerColor: Color {
+        embeddedInDarkBar ? Color.white.opacity(0.16) : Color.primary.opacity(0.12)
     }
 
     public var body: some View {
@@ -28,68 +48,76 @@ public struct PerformanceHUDView: View {
             }
         } label: {
             HStack(spacing: 8) {
-                // Optimal Status Light
                 Circle()
-                    .fill(metrics.hasLatencyMeasurements ? (metrics.isOptimal ? Color.green : Color.orange) : Color.secondary)
-                    .frame(width: 7, height: 7)
+                    .fill(metrics.hasLatencyMeasurements ? (metrics.isOptimal ? Color(red: 0.19, green: 0.82, blue: 0.35) : Color.orange) : secondaryInk.opacity(0.6))
+                    .frame(width: 6.5, height: 6.5)
 
-                // FPS Counter
-                HStack(spacing: 2) {
+                HStack(spacing: 2.5) {
                     Text(metrics.hasPresentationMeasurements ? "\(Int(metrics.currentFPS))" : "—")
-                        .font(.system(size: 11, weight: .bold, design: .monospaced))
+                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                        .monospacedDigit()
+                        .foregroundStyle(primaryInk)
                     Text("FPS")
                         .font(.system(size: 9, weight: .semibold))
-                        .foregroundColor(.secondary)
+                        .foregroundStyle(secondaryInk)
                 }
 
-                Divider()
-                    .frame(height: 12)
+                Rectangle()
+                    .fill(dividerColor)
+                    .frame(width: 0.75, height: 11)
 
-                // TCP RTT excludes remote processing and display latency.
-                HStack(spacing: 2) {
+                HStack(spacing: 2.5) {
                     if isExpanded {
                         Text(AppLocalization.string("TCP RTT"))
                             .font(.system(size: 9, weight: .semibold))
-                            .foregroundColor(.secondary)
+                            .foregroundStyle(secondaryInk)
                     }
                     Text(metrics.hasLatencyMeasurements ? "\(Int(metrics.latencyMs))" : "—")
-                        .font(.system(size: 11, weight: .bold, design: .monospaced))
+                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                        .monospacedDigit()
+                        .foregroundStyle(primaryInk)
                     Text("ms")
                         .font(.system(size: 9, weight: .semibold))
-                        .foregroundColor(.secondary)
+                        .foregroundStyle(secondaryInk)
                 }
 
                 if isExpanded {
-                    Divider()
-                        .frame(height: 12)
+                    Rectangle()
+                        .fill(dividerColor)
+                        .frame(width: 0.75, height: 11)
 
-                    // Bandwidth
-                    HStack(spacing: 2) {
-                        Text(bandwidthText)
-                            .font(.system(size: 10, weight: .medium, design: .monospaced))
-                    }
+                    Text(bandwidthText)
+                        .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                        .monospacedDigit()
+                        .foregroundStyle(primaryInk)
 
-                    Divider()
-                        .frame(height: 12)
+                    Rectangle()
+                        .fill(dividerColor)
+                        .frame(width: 0.75, height: 11)
 
-                    // Tailscale Tag
                     HStack(spacing: 3) {
                         Image(systemName: "point.3.connected.trianglepath.dotted")
-                            .font(.system(size: 8))
+                            .font(.system(size: 8.5))
                         Text(AppLocalization.string(isTailscale ? "Tailscale" : "LAN / Host"))
-                            .font(.system(size: 9, weight: .semibold))
+                            .font(.system(size: 9.5, weight: .semibold))
                     }
-                    .foregroundColor(.accentColor)
+                    .foregroundStyle(hudTokens.ctaColor)
                 }
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 5)
-            .background(.ultraThinMaterial, in: Capsule())
+            .background {
+                if embeddedInDarkBar {
+                    Capsule().fill(Color.white.opacity(0.08))
+                } else {
+                    Capsule().fill(.ultraThinMaterial)
+                }
+            }
             .overlay(
                 Capsule()
-                    .stroke(Color.primary.opacity(0.08), lineWidth: 0.5)
+                    .strokeBorder(embeddedInDarkBar ? Color.white.opacity(0.12) : Color.primary.opacity(0.08), lineWidth: 0.6)
             )
-            .shadow(color: Color.black.opacity(0.12), radius: 6, x: 0, y: 2)
+            .shadow(color: embeddedInDarkBar ? .clear : Color.black.opacity(0.12), radius: 6, x: 0, y: 2)
         }
         .buttonStyle(.plain)
         .help(AppLocalization.string("Network round-trip time; excludes remote processing and display delay."))

@@ -2,6 +2,8 @@ import SwiftUI
 
 /// Sheet for creating, editing, reordering, and sending reusable Quick Snippets.
 public struct QuickSnippetsSheet: View {
+    @Environment(\.aetherTheme) private var themeSnapshot
+    @Environment(\.colorScheme) private var colorScheme
     @ObservedObject private var languageSettings = AppLanguageSettings.shared
     @ObservedObject public var store: QuickSnippetStore
     public var onSendSnippet: ((QuickSnippet) -> Void)?
@@ -11,6 +13,10 @@ public struct QuickSnippetsSheet: View {
     @State private var newContent: String = ""
     @State private var newAppendReturn: Bool = true
     @State private var editingSnippet: QuickSnippet?
+
+    private var tokens: AetherThemeTokens {
+        themeSnapshot.tokens(for: colorScheme)
+    }
 
     @MainActor
     public init(store: QuickSnippetStore? = nil, onSendSnippet: ((QuickSnippet) -> Void)? = nil) {
@@ -33,13 +39,13 @@ public struct QuickSnippetsSheet: View {
                             Button(AppLocalization.string("Cancel")) {
                                 clearForm()
                             }
-                            .buttonStyle(.bordered)
+                            .buttonStyle(AetherSecondaryCapsuleButtonStyle(tokens: tokens))
                         }
                         Spacer()
                         Button(AppLocalization.string(editingSnippet == nil ? "Add Snippet" : "Save")) {
                             saveForm()
                         }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(AetherPrimaryCapsuleButtonStyle(tokens: tokens))
                         .disabled(newTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || newContent.isEmpty)
                     }
                 }
@@ -58,9 +64,10 @@ public struct QuickSnippetsSheet: View {
                                         if snippet.appendReturn {
                                             Text("⏎")
                                                 .font(.caption2.weight(.bold))
+                                                .foregroundStyle(tokens.ctaColor)
                                                 .padding(.horizontal, 5)
                                                 .padding(.vertical, 1)
-                                                .background(Color.accentColor.opacity(0.15), in: Capsule())
+                                                .background(tokens.ctaColor.opacity(0.15), in: Capsule())
                                         }
                                     }
                                     Text(snippet.content)
@@ -76,8 +83,7 @@ public struct QuickSnippetsSheet: View {
                                     } label: {
                                         Image(systemName: "paperplane.fill")
                                     }
-                                    .buttonStyle(.bordered)
-                                    .controlSize(.small)
+                                    .buttonStyle(AetherSecondaryCapsuleButtonStyle(tokens: tokens))
                                     .help(AppLocalization.string("Send"))
                                     .accessibilityLabel(AppLocalization.string("Send"))
                                 }
@@ -124,6 +130,7 @@ public struct QuickSnippetsSheet: View {
                     Button(AppLocalization.string("Done")) {
                         dismiss()
                     }
+                    .buttonStyle(AetherPrimaryCapsuleButtonStyle(tokens: tokens))
                 }
             }
         }

@@ -13,10 +13,15 @@ public final class MacNativeInputView: NSView, NSTextInputClient {
     public var isPanning = false {
         didSet {
             guard oldValue != isPanning else { return }
-            if isPanning, !remoteButtons.isEmpty, let position = remotePointerPosition {
-                remotePointerPosition = nil
-                remoteButtons = []
-                onPointerEvent?([], position.x, position.y)
+            if isPanning {
+                cancelPendingHover()
+                lastSentPointer = nil
+                lastHoverSentUptime = 0
+                if !remoteButtons.isEmpty, let position = remotePointerPosition {
+                    remotePointerPosition = nil
+                    remoteButtons = []
+                    onPointerEvent?([], position.x, position.y)
+                }
             }
             lastPanPosition = nil
             lastPointerWindowLocation = nil
@@ -50,8 +55,13 @@ public final class MacNativeInputView: NSView, NSTextInputClient {
     public var onMagnification: ((CGFloat, CGPoint) -> Void)?
     public var isRDP: Bool = false
     public var mapCtrlCopyPasteOnMac: Bool = true
+    public var hoverCoalesceInterval: TimeInterval = 0.008
     public var onDragOutsideDetected: (() -> Void)?
     private var didDragOutsideCanvas: Bool = false
+    private var lastSentPointer: (buttons: RFBConstants.ButtonMask, x: UInt16, y: UInt16)?
+    private var lastHoverSentUptime: TimeInterval = 0
+    private var pendingHoverPosition: (x: UInt16, y: UInt16)?
+    private var pendingHoverWorkItem: DispatchWorkItem?
     private var lastPanPosition: NSPoint?
     private var lastPointerWindowLocation: NSPoint?
     var viewport: CGRect? {
@@ -86,6 +96,9 @@ public final class MacNativeInputView: NSView, NSTextInputClient {
         lastModifierFlags = []
         remotePointerPosition = nil
         remoteButtons = []
+        cancelPendingHover()
+        lastSentPointer = nil
+        lastHoverSentUptime = 0
         lastPanPosition = nil
         lastPointerWindowLocation = nil
         scrollAccumulator = ScrollWheelAccumulator()
@@ -178,6 +191,12 @@ public final class MacNativeInputView: NSView, NSTextInputClient {
         return NSPoint(x: projectedPoint.x - delta.width, y: projectedPoint.y + delta.height)
     }
 
+    private func cancelPendingHover() {
+        pendingHoverWorkItem?.cancel()
+        pendingHoverWorkItem = nil
+        pendingHoverPosition = nil
+    }
+
     private func sendPointer(with event: NSEvent) {
         let windowPoint = event.locationInWindow
         let movement = lastPointerWindowLocation.map {
@@ -189,7 +208,47 @@ public final class MacNativeInputView: NSView, NSTextInputClient {
         let mapped = followPointer(point, movement: follows ? movement : .zero)
         let (x, y) = translatePoint(mapped)
         remotePointerPosition = (x, y)
-        onPointerEvent?(remoteButtons, x, y)
+
+        let isButtonEdge = [.leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp, .otherMouseDown, .otherMouseUp].contains(event.type)
+        if !isButtonEdge, let last = lastSentPointer, last.buttons == remoteButtons, last.x == x, last.y == y {
+            return
+        }
+
+        if isButtonEdge || !remoteButtons.isEmpty {
+            cancelPendingHover()
+            lastSentPointer = (remoteButtons, x, y)
+            onPointerEvent?(remoteButtons, x, y)
+            return
+        }
+
+        // Coalesce pure hover traffic to 120Hz with a trailing flush so resting positions always arrive.
+        let now = ProcessInfo.processInfo.systemUptime
+        if hoverCoalesceInterval <= 0 || lastHoverSentUptime == 0 || (now - lastHoverSentUptime) >= hoverCoalesceInterval {
+            cancelPendingHover()
+            lastHoverSentUptime = now
+            lastSentPointer = (remoteButtons, x, y)
+            onPointerEvent?(remoteButtons, x, y)
+            return
+        }
+
+        pendingHoverPosition = (x, y)
+        if pendingHoverWorkItem == nil {
+            let delay = max(0.001, hoverCoalesceInterval - (now - lastHoverSentUptime))
+            let item = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                self.pendingHoverWorkItem = nil
+                guard let pending = self.pendingHoverPosition, self.remoteButtons.isEmpty, !self.isPanning else {
+                    self.pendingHoverPosition = nil
+                    return
+                }
+                self.pendingHoverPosition = nil
+                self.lastHoverSentUptime = ProcessInfo.processInfo.systemUptime
+                self.lastSentPointer = (self.remoteButtons, pending.x, pending.y)
+                self.onPointerEvent?(self.remoteButtons, pending.x, pending.y)
+            }
+            pendingHoverWorkItem = item
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
+        }
     }
 
     public override func mouseMoved(with event: NSEvent) {
@@ -275,6 +334,9 @@ public final class MacNativeInputView: NSView, NSTextInputClient {
             scrollAccumulator = ScrollWheelAccumulator()
         }
         guard !event.phase.contains(.cancelled) else { return }
+        cancelPendingHover()
+        lastSentPointer = nil
+        lastHoverSentUptime = 0
         let point = followPointer(convert(event.locationInWindow, from: nil), movement: .zero)
         let (x, y) = translatePoint(point)
         remotePointerPosition = (x, y)
