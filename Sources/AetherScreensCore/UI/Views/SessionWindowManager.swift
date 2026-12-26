@@ -67,6 +67,7 @@ public final class SessionWindowManager: NSObject, NSWindowDelegate {
             ? "\(Int(session.remoteDesktopSize.width))×\(Int(session.remoteDesktopSize.height))"
             : nil
         var parts = [proto]
+        if session.device.isTailscaleNode { parts.append("Tailscale") }
         if session.isObserveOnly { parts.append(AppLocalization.string("Observe Only")) }
         if let res { parts.append(res) }
         return parts.joined(separator: " · ")

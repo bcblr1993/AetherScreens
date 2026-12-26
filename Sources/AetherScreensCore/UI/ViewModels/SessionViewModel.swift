@@ -74,6 +74,7 @@ public final class SessionViewModel: ObservableObject, Identifiable {
     private let initialSSHPrivateKey: Data?
     @Published public var currentImage: CGImage?
     @Published public var hasReceivedFirstFrame: Bool = false
+    @Published public private(set) var hasEstablishedDesktopInLifecycle: Bool = false
     @Published public var downloadProgress: (current: Double, total: Double)? = nil
     @Published public var inputMode: TrackpadEngine.Mode = .trackpad {
         didSet {
@@ -87,6 +88,7 @@ public final class SessionViewModel: ObservableObject, Identifiable {
             releaseAllModifiers()
             trackpadEngine.releaseAllButtons()
             if isObserveOnly { stopFileTransfers(); isKeyboardVisible = false }
+            updateClipboardPollingActivity()
             client.setInputEnabled(allowsRemoteInput)
             rdpClient?.setInputEnabled(allowsRemoteInput)
             inputGeneration = UUID()
@@ -132,6 +134,7 @@ public final class SessionViewModel: ObservableObject, Identifiable {
     @Published public var isAutoClipboardSyncEnabled: Bool = UserDefaults.standard.object(forKey: SessionViewModel.autoClipboardSyncKey) as? Bool ?? true {
         didSet {
             UserDefaults.standard.set(isAutoClipboardSyncEnabled, forKey: SessionViewModel.autoClipboardSyncKey)
+            updateClipboardPollingActivity()
             if isAutoClipboardSyncEnabled {
                 syncLocalClipboardIfNeeded()
             }
@@ -140,6 +143,7 @@ public final class SessionViewModel: ObservableObject, Identifiable {
     public internal(set) var lastSentClipboardText: String?
     public private(set) var lastReceivedClipboardText: String?
     private var clipboardPollingTask: Task<Void, Never>?
+    var isClipboardPollingActiveForTesting: Bool { clipboardPollingTask != nil }
     private var pendingRemoteClipboardRefreshTask: Task<Void, Never>?
     private var focusClipboardCancellables = Set<AnyCancellable>()
     private var hardwareHeldModifiers: Set<UInt32> = []
@@ -581,6 +585,7 @@ public final class SessionViewModel: ObservableObject, Identifiable {
                 self.frameUpdates.send()
                 if !self.hasReceivedFirstFrame {
                     self.hasReceivedFirstFrame = true
+                    self.hasEstablishedDesktopInLifecycle = true
                     self.reconnectPolicy.receivedDesktop()
                     self.cancelAutomaticReconnect()
                     self.applyInitialScalingModeIfNeeded()
@@ -724,6 +729,7 @@ public final class SessionViewModel: ObservableObject, Identifiable {
                 self.frameUpdates.send()
                 if !self.hasReceivedFirstFrame {
                     self.hasReceivedFirstFrame = true
+                    self.hasEstablishedDesktopInLifecycle = true
                     self.reconnectPolicy.receivedDesktop()
                     self.cancelAutomaticReconnect()
                     self.applyInitialScalingModeIfNeeded()
@@ -963,6 +969,7 @@ public final class SessionViewModel: ObservableObject, Identifiable {
         isForegroundSession = foreground
         qualityGeneration.advance()
         adaptiveDisplayQuality.reset()
+        updateClipboardPollingActivity()
         if foreground {
             client.setCompressionQuality(jpegQuality: automaticDisplayQuality ? adaptiveDisplayQuality.level.rawValue : nil)
             syncLocalClipboardIfNeeded()
@@ -993,6 +1000,7 @@ public final class SessionViewModel: ObservableObject, Identifiable {
             rdpAudioPlayer?.reset()
         }
         isSuspendedByAppLock = locked
+        updateClipboardPollingActivity()
         client.setInputEnabled(allowsRemoteInput)
         rdpClient?.setInputEnabled(allowsRemoteInput)
         if !locked && isForegroundSession { syncLocalClipboardIfNeeded() }
@@ -1107,7 +1115,10 @@ public final class SessionViewModel: ObservableObject, Identifiable {
         metrics.reset()
         hasReceivedFirstFrame = false
         downloadProgress = nil
-        remoteDesktopSize = .zero
+        if !preservingReconnectBudget {
+            hasEstablishedDesktopInLifecycle = false
+            remoteDesktopSize = .zero
+        }
         multiDisplayManager.reset(width: framebuffer.width, height: framebuffer.height)
         if !isTemporary, activeHistoryEntryID == nil {
             activeHistoryEntryID = ConnectionHistoryStore.shared.recordSessionStart(
@@ -1289,6 +1300,7 @@ public final class SessionViewModel: ObservableObject, Identifiable {
         metalRenderer?.releaseSessionResources()
         currentImage = nil
         hasReceivedFirstFrame = false
+        hasEstablishedDesktopInLifecycle = false
         downloadProgress = nil
         if isDisconnectRequested { clearPasswordPrompt() }
         else { cancelPasswordPrompt() }
@@ -2097,7 +2109,6 @@ public final class SessionViewModel: ObservableObject, Identifiable {
     }
 
     private func startClipboardAutoSyncLoop() {
-        clipboardPollingTask?.cancel()
         focusClipboardCancellables.removeAll()
         #if canImport(AppKit)
         NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)
@@ -2111,17 +2122,36 @@ public final class SessionViewModel: ObservableObject, Identifiable {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
                 guard let self, !self.isRDP, self.isAutoClipboardSyncEnabled,
+                      self.isForegroundSession,
                       !self.isObserveOnly, !self.isSuspendedByAppLock,
                       self.client.state == .connected else { return }
                 self.client.requestRemoteClipboardRefresh()
             }
             .store(in: &focusClipboardCancellables)
         #endif
+        updateClipboardPollingActivity()
+    }
+
+    /// Runs the 500ms pasteboard polling loop strictly while this session is active, foreground, unlocked, and controlling.
+    private func updateClipboardPollingActivity() {
+        let shouldPoll = sessionLifecycleActive
+            && isForegroundSession
+            && !isSuspendedByAppLock
+            && !isObserveOnly
+            && isAutoClipboardSyncEnabled
+        if !shouldPoll {
+            clipboardPollingTask?.cancel()
+            clipboardPollingTask = nil
+            return
+        }
+        guard clipboardPollingTask == nil else { return }
         clipboardPollingTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 500_000_000)
                 guard let self, !Task.isCancelled else { break }
-                guard self.isAutoClipboardSyncEnabled, !self.isObserveOnly else { continue }
+                guard self.sessionLifecycleActive, self.isForegroundSession,
+                      !self.isSuspendedByAppLock, !self.isObserveOnly,
+                      self.isAutoClipboardSyncEnabled else { break }
                 self.syncLocalClipboardIfNeeded()
             }
         }

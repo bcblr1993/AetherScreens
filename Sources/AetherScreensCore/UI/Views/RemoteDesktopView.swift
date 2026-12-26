@@ -70,6 +70,23 @@ public struct RemoteDesktopView: View {
     private var isWaitingForFirstFrame: Bool {
         (viewModel.sessionState == .connected || viewModel.sessionState == .initializing)
             && !viewModel.hasReceivedFirstFrame
+            && !hasRetainedDesktopCanvas
+    }
+
+    private var hasRetainedDesktopCanvas: Bool {
+        viewModel.hasEstablishedDesktopInLifecycle
+            && (viewModel.metalRenderer?.hasUploadedTexture == true || viewModel.currentImage != nil)
+    }
+
+    private var isTransientReconnectInProgress: Bool {
+        guard hasRetainedDesktopCanvas else { return false }
+        if viewModel.isAwaitingAutomaticReconnect { return true }
+        switch viewModel.sessionState {
+        case .connecting, .negotiatingVersion, .authenticating, .initializing:
+            return true
+        case .connected, .disconnected, .failed:
+            return false
+        }
     }
 
     public var body: some View {
@@ -87,12 +104,22 @@ public struct RemoteDesktopView: View {
                 Color(red: 0.055, green: 0.07, blue: 0.09).ignoresSafeArea()
 
                 // Remote Screen View (Metal accelerated if available)
-                if viewModel.sessionState == .connected || viewModel.currentImage != nil {
+                if viewModel.sessionState == .connected || viewModel.currentImage != nil || hasRetainedDesktopCanvas {
                     remoteCanvas(geometry: geometry)
                         .accessibilityElement(children: .contain)
                         .accessibilityIdentifier(viewModel.hasReceivedFirstFrame ? "remote-desktop-frame" : "remote-desktop-loading")
                         .overlay {
-                            if viewModel.sessionState != .connected && viewModel.sessionState != .initializing {
+                            if isTransientReconnectInProgress {
+                                ZStack(alignment: .top) {
+                                    Color.black.opacity(0.20).allowsHitTesting(false)
+                                    SeamlessReconnectPillView(
+                                        statusKey: statusDescription,
+                                        onReconnect: { viewModel.reconnectSession() }
+                                    )
+                                    .padding(.top, usesFullscreenLayout ? 16 : 68)
+                                }
+                                .transition(.opacity)
+                            } else if viewModel.sessionState != .connected && viewModel.sessionState != .initializing {
                                 ZStack {
                                     Color.black.opacity(0.65)
                                     connectingStateView
@@ -720,7 +747,7 @@ public struct RemoteDesktopView: View {
                 .font(.headline)
                 .foregroundStyle(.white)
 
-            Text(viewModel.device.host)
+            Text(viewModel.device.displayHost)
                 .font(.caption.monospaced())
                 .foregroundColor(.white.opacity(0.5))
 
@@ -1397,5 +1424,44 @@ public struct RemoteDesktopView: View {
             Label(AppLocalization.string("Quick Actions"), systemImage: "bolt.fill")
         }
         .disabled(viewModel.isObserveOnly)
+    }
+}
+
+struct SeamlessReconnectPillView: View {
+    @Environment(\.aetherTheme) private var themeSnapshot
+    let statusKey: String
+    let onReconnect: () -> Void
+
+    private var darkTokens: AetherThemeTokens {
+        themeSnapshot.tokens(for: .dark)
+    }
+
+    var body: some View {
+        HStack(spacing: 12) {
+            ProgressView()
+                .controlSize(.small)
+                .tint(darkTokens.ctaColor)
+            Text(AppLocalization.string(statusKey))
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(darkTokens.inkPrimaryColor)
+                .lineLimit(1)
+            Button(action: onReconnect) {
+                Text(AppLocalization.string("Reconnect"))
+            }
+            .buttonStyle(AetherPrimaryCapsuleButtonStyle(tokens: darkTokens))
+        }
+        .padding(.leading, 14)
+        .padding(.trailing, 8)
+        .padding(.vertical, 6)
+        .background(
+            darkTokens.panelColor.opacity(0.95),
+            in: RoundedRectangle(cornerRadius: 22, style: .continuous)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .strokeBorder(darkTokens.chipBorderColor, lineWidth: 0.85)
+        )
+        .shadow(color: .black.opacity(0.35), radius: 12, y: 4)
+        .accessibilityIdentifier("seamless-reconnect-pill")
     }
 }

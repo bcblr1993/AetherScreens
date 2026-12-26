@@ -143,6 +143,13 @@ public final class MetalScreenRenderer: NSObject, MTKViewDelegate, @unchecked Se
     func setUploadBufferCachingEnabled(_ enabled: Bool) { uploadBuffers.setCachingEnabled(enabled) }
     var cachedUploadBufferBytes: Int { uploadBuffers.cachedBytes }
 
+    /// Whether a remote desktop frame texture is currently resident on the GPU.
+    public var hasUploadedTexture: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return texture != nil
+    }
+
     /// Releases both CPU staging buffers and the private GPU texture when a session ends.
     public func releaseSessionResources() {
         uploadBuffers.setCachingEnabled(false)

@@ -42,10 +42,11 @@ public struct AetherSecondaryCapsuleButtonStyle: ButtonStyle {
             .frame(height: 32)
             .background(
                 (configuration.isPressed ? tokens.chipColor : tokens.panelColor),
-                in: Capsule(style: .continuous)
+                in: RoundedRectangle(cornerRadius: 16, style: .continuous)
             )
             .overlay(
-                Capsule(style: .continuous).strokeBorder(tokens.panelBorderColor, lineWidth: 0.85)
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .strokeBorder(tokens.panelBorderColor, lineWidth: 0.85)
             )
             .scaleEffect(configuration.isPressed && !reduceMotion ? 0.98 : 1.0)
             .animation(reduceMotion ? nil : .spring(response: 0.20, dampingFraction: 0.82), value: configuration.isPressed)
