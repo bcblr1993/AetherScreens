@@ -8,42 +8,83 @@ enum TightGradient {
         guard width <= Int(UInt16.max), height <= Int(UInt16.max),
               let outputBytes = TightPixels.outputByteCount(width: width, height: height),
               residuals.count == outputBytes / 4 * colorDepth.compactBytesPerPixel else { return nil }
-        let maxima = colorDepth == .fullColor ? [255, 255, 255] : [31, 63, 31]
-        var previous = [Int](repeating: 0, count: width * 3)
-        var current = previous
-        var output = Data(count: outputBytes)
+        let pixelCount = outputBytes / 4
+        let output = UnsafeMutablePointer<UInt32>.allocate(capacity: pixelCount)
+        let scratchCount = width * 3
+        let prevBuf = UnsafeMutablePointer<Int>.allocate(capacity: scratchCount)
+        let currBuf = UnsafeMutablePointer<Int>.allocate(capacity: scratchCount)
+        prevBuf.initialize(repeating: 0, count: scratchCount)
+        currBuf.initialize(repeating: 0, count: scratchCount)
+        defer {
+            prevBuf.deallocate()
+            currBuf.deallocate()
+        }
+
         residuals.withUnsafeBytes { source in
-            output.withUnsafeMutableBytes { destination in
-                let input = source.bindMemory(to: UInt8.self)
-                let pixels = destination.bindMemory(to: UInt8.self)
+            guard let srcBase = source.bindMemory(to: UInt8.self).baseAddress else { return }
+            var prevRow = prevBuf
+            var currRow = currBuf
+            if colorDepth == .fullColor {
+                var wire = 0
                 for y in 0..<height {
+                    let dstRow = output.advanced(by: y &* width)
+                    var leftR = 0, leftG = 0, leftB = 0
+                    var aboveLeftR = 0, aboveLeftG = 0, aboveLeftB = 0
                     for x in 0..<width {
-                        let position = y * width + x
-                        let wire = position * colorDepth.compactBytesPerPixel
-                        let packed = colorDepth == .rgb565
-                            ? Int(input[wire]) | Int(input[wire + 1]) << 8 : 0
-                        for channel in 0..<3 {
-                            let left = x == 0 ? 0 : current[(x - 1) * 3 + channel]
-                            let above = previous[x * 3 + channel]
-                            let aboveLeft = x == 0 ? 0 : previous[(x - 1) * 3 + channel]
-                            let prediction = min(max(left + above - aboveLeft, 0), maxima[channel])
-                            let residual: Int
-                            if colorDepth == .fullColor {
-                                residual = Int(input[wire + channel])
-                            } else {
-                                residual = channel == 0 ? (packed >> 11) & 31
-                                    : channel == 1 ? (packed >> 5) & 63 : packed & 31
-                            }
-                            let value = (prediction + residual) & maxima[channel]
-                            current[x * 3 + channel] = value
-                            pixels[position * 4 + (2 - channel)] = UInt8(value * 255 / maxima[channel])
-                        }
-                        pixels[position * 4 + 3] = 255
+                        let cx = x &* 3
+                        let aboveR = prevRow[cx]
+                        let aboveG = prevRow[cx &+ 1]
+                        let aboveB = prevRow[cx &+ 2]
+                        let predR = min(max(leftR &+ aboveR &- aboveLeftR, 0), 255)
+                        let predG = min(max(leftG &+ aboveG &- aboveLeftG, 0), 255)
+                        let predB = min(max(leftB &+ aboveB &- aboveLeftB, 0), 255)
+                        let valR = (predR &+ Int(srcBase[wire])) & 255
+                        let valG = (predG &+ Int(srcBase[wire &+ 1])) & 255
+                        let valB = (predB &+ Int(srcBase[wire &+ 2])) & 255
+                        wire &+= 3
+                        currRow[cx] = valR
+                        currRow[cx &+ 1] = valG
+                        currRow[cx &+ 2] = valB
+                        leftR = valR; leftG = valG; leftB = valB
+                        aboveLeftR = aboveR; aboveLeftG = aboveG; aboveLeftB = aboveB
+                        dstRow[x] = (UInt32(valB) | (UInt32(valG) &<< 8) | (UInt32(valR) &<< 16) | 0xff00_0000).littleEndian
                     }
-                    swap(&previous, &current)
+                    swap(&prevRow, &currRow)
+                }
+            } else {
+                RFBColorDepth.rgb565LittleEndianLookup.withUnsafeBufferPointer { table in
+                    guard let lutBase = table.baseAddress else { return }
+                    var wire = 0
+                    for y in 0..<height {
+                        let dstRow = output.advanced(by: y &* width)
+                        var leftR = 0, leftG = 0, leftB = 0
+                        var aboveLeftR = 0, aboveLeftG = 0, aboveLeftB = 0
+                        for x in 0..<width {
+                            let cx = x &* 3
+                            let packed = Int(srcBase[wire]) | (Int(srcBase[wire &+ 1]) &<< 8)
+                            wire &+= 2
+                            let aboveR = prevRow[cx]
+                            let aboveG = prevRow[cx &+ 1]
+                            let aboveB = prevRow[cx &+ 2]
+                            let predR = min(max(leftR &+ aboveR &- aboveLeftR, 0), 31)
+                            let predG = min(max(leftG &+ aboveG &- aboveLeftG, 0), 63)
+                            let predB = min(max(leftB &+ aboveB &- aboveLeftB, 0), 31)
+                            let valR = (predR &+ ((packed &>> 11) & 31)) & 31
+                            let valG = (predG &+ ((packed &>> 5) & 63)) & 63
+                            let valB = (predB &+ (packed & 31)) & 31
+                            currRow[cx] = valR
+                            currRow[cx &+ 1] = valG
+                            currRow[cx &+ 2] = valB
+                            leftR = valR; leftG = valG; leftB = valB
+                            aboveLeftR = aboveR; aboveLeftG = aboveG; aboveLeftB = aboveB
+                            dstRow[x] = lutBase[(valR &<< 11) | (valG &<< 5) | valB]
+                        }
+                        swap(&prevRow, &currRow)
+                    }
                 }
             }
         }
-        return output
+        return Data(bytesNoCopy: output, count: outputBytes,
+                    deallocator: .custom { pointer, _ in pointer.deallocate() })
     }
 }

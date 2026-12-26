@@ -10,11 +10,6 @@ final class ZRLEDecoder {
     private var paletteScratch = [UInt32](repeating: 0, count: 128)
     init(colorDepth: RFBColorDepth = .fullColor) { self.colorDepth = colorDepth }
     static let maximumPixelBytes = 256 * 1024 * 1024
-    // RGB565 has a fixed 16-bit domain. Lazy immutable lookup avoids three
-    // channel divisions per pixel; costs 256 KiB only when this format is used.
-    private static let rgb565Colors: [UInt32] = (0..<65536).map {
-        RFBColorDepth.bgra565(UInt16($0)).littleEndian
-    }
 
     func reset() { decompressor.reset() }
 
@@ -34,104 +29,131 @@ final class ZRLEDecoder {
         // Data's inline byte storage is not a typed pixel allocation.
         // Every pixel is written before returning non-nil, so skip redundant zero-init.
         let output = UnsafeMutableBufferPointer<UInt32>.allocate(capacity: width * height)
+        let outBase = output.baseAddress!
+        let isRGB565 = (colorDepth == .rgb565)
         let valid = tiles.withUnsafeBytes { source -> Bool in
-            var reader = TileReader(colorDepth: colorDepth, bytes: source.bindMemory(to: UInt8.self))
-            do {
-                for y in stride(from: 0, to: height, by: 64) {
-                    for x in stride(from: 0, to: width, by: 64) {
-                        let tileWidth = min(64, width - x), tileHeight = min(64, height - y)
-                        let count = tileWidth * tileHeight
-                        let type = Int(try reader.byte())
-                        var position = 0
-                        var curRow = 0
-                        var curCol = 0
-                        func write(_ color: UInt32, length: Int) {
-                            let pixel = color.littleEndian
-                            var remaining = length
-                            while remaining > 0 {
-                                let span = min(remaining, tileWidth - curCol)
-                                output.baseAddress!.advanced(by: (y + curRow) * width + x + curCol)
-                                    .update(repeating: pixel, count: span)
-                                position += span
-                                curCol += span
-                                if curCol == tileWidth {
-                                    curCol = 0
-                                    curRow += 1
+            let decodeBody: (UnsafePointer<UInt32>?) -> Bool = { lutBase in
+                var reader = TileReader(colorDepth: self.colorDepth, bytes: source.bindMemory(to: UInt8.self), lutBase: lutBase)
+                do {
+                    for y in stride(from: 0, to: height, by: 64) {
+                        for x in stride(from: 0, to: width, by: 64) {
+                            let tileWidth = min(64, width - x), tileHeight = min(64, height - y)
+                            let count = tileWidth * tileHeight
+                            let type = Int(try reader.byte())
+                            var position = 0
+                            var curRow = 0
+                            var curCol = 0
+                            func write(_ color: UInt32, length: Int) {
+                                let pixel = color.littleEndian
+                                var remaining = length
+                                while remaining > 0 {
+                                    let span = min(remaining, tileWidth - curCol)
+                                    outBase.advanced(by: (y + curRow) * width + x + curCol)
+                                        .update(repeating: pixel, count: span)
+                                    position += span
+                                    curCol += span
+                                    if curCol == tileWidth {
+                                        curCol = 0
+                                        curRow += 1
+                                    }
+                                    remaining -= span
                                 }
-                                remaining -= span
                             }
-                        }
-                        switch type {
-                        case 0:
-                            // Validate a complete compact-pixel tile once, then expand it
-                            // without three throwing byte reads for every pixel.
-                            let compact = try reader.take(count * colorDepth.compactBytesPerPixel)
-                            if colorDepth == .rgb565 {
-                                let colors = Self.rgb565Colors
-                                for row in 0..<tileHeight {
-                                    let start = (y + row) * width + x
-                                    for column in 0..<tileWidth {
-                                        let index = (row * tileWidth + column) * 2
-                                        let value = UInt16(compact[index]) | UInt16(compact[index + 1]) << 8
-                                        output[start + column] = colors[Int(value)]
+                            switch type {
+                            case 0:
+                                // Validate a complete compact-pixel tile once, then expand it
+                                // without throwing byte reads or array bounds checks per pixel.
+                                let compact = try reader.take(count * self.colorDepth.compactBytesPerPixel)
+                                if isRGB565, let compactBase = compact.baseAddress {
+                                    guard RFBColorDepth.convertRGB565BufferToBGRA8888(
+                                        srcBase: compactBase,
+                                        srcRowBytes: tileWidth * 2,
+                                        dstBase: outBase.advanced(by: y * width + x),
+                                        dstRowBytes: width * 4,
+                                        width: tileWidth,
+                                        height: tileHeight
+                                    ) else {
+                                        throw TileError.invalid
+                                    }
+                                } else {
+                                    // RFB compact pixels are BGR. This byte-preserving
+                                    // RGB->RGBA operation therefore produces BGRA directly.
+                                    // Disable internal tiling for these already-small tiles.
+                                    var sourceBuf = vImage_Buffer(data: UnsafeMutableRawPointer(mutating: compact.baseAddress!),
+                                        height: vImagePixelCount(tileHeight), width: vImagePixelCount(tileWidth),
+                                        rowBytes: tileWidth * 3)
+                                    var destinationBuf = vImage_Buffer(data: outBase.advanced(by: y * width + x),
+                                        height: vImagePixelCount(tileHeight), width: vImagePixelCount(tileWidth),
+                                        rowBytes: width * 4)
+                                    guard vImageConvert_RGB888toRGBA8888(&sourceBuf, nil, 255, &destinationBuf,
+                                        false, vImage_Flags(kvImageDoNotTile)) == kvImageNoError else {
+                                        throw TileError.invalid
                                     }
                                 }
-                            } else {
-                                // RFB compact pixels are BGR. This byte-preserving
-                                // RGB->RGBA operation therefore produces BGRA directly.
-                                // Disable internal tiling for these already-small tiles.
-                                var source = vImage_Buffer(data: UnsafeMutableRawPointer(mutating: compact.baseAddress!),
-                                    height: vImagePixelCount(tileHeight), width: vImagePixelCount(tileWidth),
-                                    rowBytes: tileWidth * 3)
-                                var destination = vImage_Buffer(data: output.baseAddress!.advanced(by: y * width + x),
-                                    height: vImagePixelCount(tileHeight), width: vImagePixelCount(tileWidth),
-                                    rowBytes: width * 4)
-                                guard vImageConvert_RGB888toRGBA8888(&source, nil, 255, &destination,
-                                    false, vImage_Flags(kvImageDoNotTile)) == kvImageNoError else {
-                                    throw TileError.invalid
-                                }
-                            }
-                        case 1:
-                            write(try reader.pixel(), length: count)
-                        case 2...16:
-                            try reader.readPalette(size: type, into: &paletteScratch)
-                            let bits = type == 2 ? 1 : (type <= 4 ? 2 : 4)
-                            let rowBytes = (tileWidth * bits + 7) / 8
-                            for row in 0..<tileHeight {
-                                let start = (y + row) * width + x
-                                for packedIndex in 0..<rowBytes {
-                                    let packed = Int(try reader.byte())
-                                    for field in 0..<(8 / bits) where packedIndex * (8 / bits) + field < tileWidth {
-                                        let index = (packed >> (8 - bits * (field + 1))) & ((1 << bits) - 1)
-                                        guard index < type else { throw TileError.invalid }
-                                        let column = packedIndex * (8 / bits) + field
-                                        output[start + column] = paletteScratch[index].littleEndian
+                            case 1:
+                                write(try reader.pixel(), length: count)
+                            case 2...16:
+                                try reader.readPalette(size: type, into: &self.paletteScratch)
+                                let bits = type == 2 ? 1 : (type <= 4 ? 2 : 4)
+                                let rowBytes = (tileWidth * bits + 7) / 8
+                                let packedData = try reader.take(rowBytes * tileHeight)
+                                guard let packedBase = packedData.baseAddress else { throw TileError.invalid }
+                                let fieldsPerByte = 8 / bits
+                                let fieldMask = (1 << bits) - 1
+                                let validTile = self.paletteScratch.withUnsafeBufferPointer { palBuf -> Bool in
+                                    guard let palBase = palBuf.baseAddress else { return false }
+                                    for row in 0..<tileHeight {
+                                        let dstRow = outBase.advanced(by: (y &+ row) &* width &+ x)
+                                        let srcRow = packedBase.advanced(by: row &* rowBytes)
+                                        var col = 0
+                                        for packedIndex in 0..<rowBytes {
+                                            let packed = Int(srcRow[packedIndex])
+                                            var shift = 8 - bits
+                                            var field = 0
+                                            while field < fieldsPerByte && col < tileWidth {
+                                                let index = (packed >> shift) & fieldMask
+                                                if index >= type { return false }
+                                                dstRow[col] = palBase[index].littleEndian
+                                                col &+= 1
+                                                field &+= 1
+                                                shift &-= bits
+                                            }
+                                        }
                                     }
+                                    return true
                                 }
+                                if !validTile { throw TileError.invalid }
+                            case 128:
+                                while position < count {
+                                    let color = try reader.pixel()
+                                    write(color, length: try reader.runLength(remaining: count - position))
+                                }
+                            case 130...255:
+                                let paletteSize = type - 128
+                                try reader.readPalette(size: paletteSize, into: &self.paletteScratch)
+                                while position < count {
+                                    let code = Int(try reader.byte()), index = code & 127
+                                    guard index < paletteSize else { throw TileError.invalid }
+                                    let length = code & 128 == 0 ? 1 : try reader.runLength(remaining: count - position)
+                                    write(self.paletteScratch[index], length: length)
+                                }
+                            default: throw TileError.invalid
                             }
-                        case 128:
-                            while position < count {
-                                let color = try reader.pixel()
-                                write(color, length: try reader.runLength(remaining: count - position))
-                            }
-                        case 130...255:
-                            let paletteSize = type - 128
-                            try reader.readPalette(size: paletteSize, into: &paletteScratch)
-                            while position < count {
-                                let code = Int(try reader.byte()), index = code & 127
-                                guard index < paletteSize else { throw TileError.invalid }
-                                let length = code & 128 == 0 ? 1 : try reader.runLength(remaining: count - position)
-                                write(paletteScratch[index], length: length)
-                            }
-                        default: throw TileError.invalid
                         }
                     }
+                    return reader.offset == reader.bytes.count
+                } catch { return false }
+            }
+            if isRGB565 {
+                return RFBColorDepth.rgb565LittleEndianLookup.withUnsafeBufferPointer { table in
+                    decodeBody(table.baseAddress)
                 }
-                return reader.offset == reader.bytes.count
-            } catch { return false }
+            } else {
+                return decodeBody(nil)
+            }
         }
         guard valid else { output.deallocate(); return nil }
-        return Data(bytesNoCopy: output.baseAddress!, count: output.count * 4,
+        return Data(bytesNoCopy: outBase, count: output.count * 4,
                     deallocator: .custom { pointer, _ in pointer.deallocate() })
     }
 
@@ -139,6 +161,7 @@ final class ZRLEDecoder {
     private struct TileReader {
         let colorDepth: RFBColorDepth
         let bytes: UnsafeBufferPointer<UInt8>
+        let lutBase: UnsafePointer<UInt32>?
         var offset = 0
         mutating func take(_ count: Int) throws -> UnsafeBufferPointer<UInt8> {
             guard count >= 0, count <= bytes.count - offset else { throw TileError.invalid }
@@ -152,9 +175,9 @@ final class ZRLEDecoder {
             return bytes[offset]
         }
         mutating func pixel() throws -> UInt32 {
-            if colorDepth == .rgb565 {
-                let low = UInt16(try byte()), high = UInt16(try byte())
-                return UInt32(littleEndian: ZRLEDecoder.rgb565Colors[Int(low | high << 8)])
+            if colorDepth == .rgb565, let lutBase {
+                let low = Int(try byte()), high = Int(try byte())
+                return UInt32(littleEndian: lutBase[low | (high &<< 8)])
             }
             let blue = UInt32(try byte()), green = UInt32(try byte()), red = UInt32(try byte())
             return blue | green << 8 | red << 16 | 0xff000000

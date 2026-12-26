@@ -1,4 +1,5 @@
 import Foundation
+import Accelerate
 
 /// Tight TPIXEL is RGB for our 24-bit true-color format, unlike ZRLE's BGR.
 enum TightPixels {
@@ -17,21 +18,31 @@ enum TightPixels {
             return colorDepth.expandPixels(data)
         }
         guard data.count % 3 == 0, data.count / 3 <= maximumOutputBytes / 4 else { return nil }
-        var output = Data(count: data.count / 3 * 4)
-        data.withUnsafeBytes { source in
-            output.withUnsafeMutableBytes { destination in
-                let input = source.bindMemory(to: UInt8.self)
-                let pixels = destination.bindMemory(to: UInt8.self)
-                for offset in stride(from: 0, to: input.count, by: 3) {
-                    let target = offset / 3 * 4
-                    pixels[target] = input[offset + 2]
-                    pixels[target + 1] = input[offset + 1]
-                    pixels[target + 2] = input[offset]
-                    pixels[target + 3] = 255
-                }
-            }
+        let pixelCount = data.count / 3
+        if pixelCount == 0 { return Data() }
+        let output = UnsafeMutablePointer<UInt32>.allocate(capacity: pixelCount)
+        let ok = data.withUnsafeBytes { source -> Bool in
+            guard let srcBase = source.baseAddress else { return false }
+            var srcBuf = vImage_Buffer(
+                data: UnsafeMutableRawPointer(mutating: srcBase),
+                height: 1,
+                width: vImagePixelCount(pixelCount),
+                rowBytes: pixelCount * 3
+            )
+            var dstBuf = vImage_Buffer(
+                data: output,
+                height: 1,
+                width: vImagePixelCount(pixelCount),
+                rowBytes: pixelCount * 4
+            )
+            return vImageConvert_RGB888toBGRA8888(&srcBuf, nil, 255, &dstBuf, false, vImage_Flags(kvImageDoNotTile)) == kvImageNoError
         }
-        return output
+        guard ok else {
+            output.deallocate()
+            return nil
+        }
+        return Data(bytesNoCopy: output, count: pixelCount * 4,
+                    deallocator: .custom { pointer, _ in pointer.deallocate() })
     }
 
     static func fill(_ pixel: Data, width: Int, height: Int,

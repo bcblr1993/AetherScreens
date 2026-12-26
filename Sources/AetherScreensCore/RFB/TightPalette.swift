@@ -11,29 +11,46 @@ enum TightPalette {
               let expanded = TightPixels.expand(palette, colorDepth: colorDepth) else { return nil }
         let rowBytes = colors == 2 ? (width + 7) / 8 : width
         guard indices.count == rowBytes * height else { return nil }
-        var output = Data(count: outputBytes)
+        let pixelCount = outputBytes / 4
+        let output = UnsafeMutablePointer<UInt32>.allocate(capacity: pixelCount)
         let valid = indices.withUnsafeBytes { source in
-            expanded.withUnsafeBytes { table in
-                output.withUnsafeMutableBytes { destination -> Bool in
-                    let input = source.bindMemory(to: UInt8.self)
-                    let entries = table.bindMemory(to: UInt32.self)
-                    let pixels = destination.bindMemory(to: UInt32.self)
+            expanded.withUnsafeBytes { table -> Bool in
+                guard let srcBase = source.bindMemory(to: UInt8.self).baseAddress,
+                      let entriesBase = table.bindMemory(to: UInt32.self).baseAddress else { return false }
+                if colors == 2 {
+                    let c0 = entriesBase[0]
+                    let c1 = entriesBase[1]
                     for y in 0..<height {
-                        for x in 0..<width {
-                            let index: Int
-                            if colors == 2 {
-                                index = Int((input[y * rowBytes + x / 8] >> (7 - x % 8)) & 1)
-                            } else {
-                                index = Int(input[y * rowBytes + x])
+                        let srcRow = srcBase.advanced(by: y &* rowBytes)
+                        let dstRow = output.advanced(by: y &* width)
+                        var x = 0
+                        for byteIdx in 0..<rowBytes {
+                            let packed = srcRow[byteIdx]
+                            var bit = 7
+                            while bit >= 0 && x < width {
+                                dstRow[x] = ((packed &>> bit) & 1) == 0 ? c0 : c1
+                                x &+= 1
+                                bit &-= 1
                             }
-                            guard index < colors else { return false }
-                            pixels[y * width + x] = entries[index]
+                        }
+                    }
+                    return true
+                } else {
+                    for y in 0..<height {
+                        let srcRow = srcBase.advanced(by: y &* rowBytes)
+                        let dstRow = output.advanced(by: y &* width)
+                        for x in 0..<width {
+                            let index = Int(srcRow[x])
+                            if index >= colors { return false }
+                            dstRow[x] = entriesBase[index]
                         }
                     }
                     return true
                 }
             }
         }
-        return valid ? output : nil
+        guard valid else { output.deallocate(); return nil }
+        return Data(bytesNoCopy: output, count: outputBytes,
+                    deallocator: .custom { pointer, _ in pointer.deallocate() })
     }
 }

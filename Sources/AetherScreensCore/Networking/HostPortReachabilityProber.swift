@@ -14,11 +14,19 @@ public struct HostPortReachabilityProber: Sendable {
     }
 
     private let probeClosure: @Sendable (String, UInt16) async -> ProbeResult
+    private let maxConcurrentProbes: Int
+    private static let probeQueue = DispatchQueue(
+        label: "com.aetherscreens.reachability.probe",
+        qos: .userInitiated,
+        attributes: .concurrent
+    )
 
     public init(
         timeoutSeconds: TimeInterval = 1.5,
+        maxConcurrentProbes: Int = 12,
         probeClosure: (@Sendable (String, UInt16) async -> ProbeResult)? = nil
     ) {
+        self.maxConcurrentProbes = max(1, maxConcurrentProbes)
         if let probeClosure {
             self.probeClosure = probeClosure
         } else {
@@ -36,22 +44,81 @@ public struct HostPortReachabilityProber: Sendable {
         return (device.host, device.port)
     }
 
+    /// Canonical key used to coalesce identical TCP endpoints during a batch library probe.
+    public static func normalizedEndpointKey(host: String, port: UInt16) -> String {
+        var normalized = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        while normalized.hasSuffix(".") {
+            normalized.removeLast()
+        }
+        return "\(normalized):\(port)"
+    }
+
     public func probe(device: RemoteDevice) async -> ProbeResult {
         let endpoint = Self.probeEndpoint(for: device)
         return await probeClosure(endpoint.host, endpoint.port)
     }
 
     public func probeAll(_ devices: [RemoteDevice]) async -> [UUID: ProbeResult] {
-        await withTaskGroup(of: (UUID, ProbeResult).self) { group in
-            for device in devices {
-                group.addTask {
-                    let res = await self.probe(device: device)
-                    return (device.id, res)
-                }
+        guard !devices.isEmpty else { return [:] }
+
+        struct CoalescedTarget: Sendable {
+            let key: String
+            let host: String
+            let port: UInt16
+            var deviceIDs: [UUID]
+        }
+
+        var targetsByKey: [String: Int] = [:]
+        var uniqueTargets: [CoalescedTarget] = []
+        uniqueTargets.reserveCapacity(devices.count)
+
+        for device in devices {
+            let endpoint = Self.probeEndpoint(for: device)
+            let key = Self.normalizedEndpointKey(host: endpoint.host, port: endpoint.port)
+            if let existingIndex = targetsByKey[key] {
+                uniqueTargets[existingIndex].deviceIDs.append(device.id)
+            } else {
+                targetsByKey[key] = uniqueTargets.count
+                uniqueTargets.append(CoalescedTarget(
+                    key: key,
+                    host: endpoint.host,
+                    port: endpoint.port,
+                    deviceIDs: [device.id]
+                ))
             }
+        }
+
+        let closure = self.probeClosure
+        let concurrencyLimit = min(self.maxConcurrentProbes, uniqueTargets.count)
+
+        return await withTaskGroup(of: (Int, ProbeResult).self) { group in
+            var nextIndex = 0
+            while nextIndex < concurrencyLimit {
+                let idx = nextIndex
+                let target = uniqueTargets[idx]
+                group.addTask {
+                    let res = await closure(target.host, target.port)
+                    return (idx, res)
+                }
+                nextIndex += 1
+            }
+
             var results: [UUID: ProbeResult] = [:]
-            for await (id, res) in group {
-                results[id] = res
+            results.reserveCapacity(devices.count)
+
+            for await (completedIndex, res) in group {
+                for id in uniqueTargets[completedIndex].deviceIDs {
+                    results[id] = res
+                }
+                if nextIndex < uniqueTargets.count {
+                    let idx = nextIndex
+                    let target = uniqueTargets[idx]
+                    group.addTask {
+                        let nextRes = await closure(target.host, target.port)
+                        return (idx, nextRes)
+                    }
+                    nextIndex += 1
+                }
             }
             return results
         }
@@ -63,7 +130,7 @@ public struct HostPortReachabilityProber: Sendable {
         }
         let start = ContinuousClock.now
         return await withCheckedContinuation { continuation in
-            let queue = DispatchQueue(label: "com.aetherscreens.reachability.probe")
+            let queue = Self.probeQueue
             let connection = NWConnection(host: NWEndpoint.Host(host), port: nwPort, using: .tcp)
             let stateBox = ProbeOnceBox(connection: connection, continuation: continuation, start: start)
 
