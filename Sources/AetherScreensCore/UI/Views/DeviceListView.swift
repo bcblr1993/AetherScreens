@@ -1,6 +1,50 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
+/// Pure 2D grid and list keyboard selection engine for `DeviceListView`.
+public enum LibraryKeyboardNavigator {
+    public enum Direction: Sendable {
+        case left, right, up, down
+    }
+
+    public static func estimatedGridColumnCount(containerWidth: CGFloat, horizontalPadding: CGFloat = 40, minItemWidth: CGFloat = 185, spacing: CGFloat = 16) -> Int {
+        let usable = max(minItemWidth, containerWidth - horizontalPadding)
+        return max(1, Int((usable + spacing) / (minItemWidth + spacing)))
+    }
+
+    public static func moveSelection(
+        currentID: UUID?,
+        devices: [RemoteDevice],
+        direction: Direction,
+        columnsCount: Int
+    ) -> UUID? {
+        guard !devices.isEmpty else { return nil }
+        let cols = max(1, columnsCount)
+        guard let currentID, let idx = devices.firstIndex(where: { $0.id == currentID }) else {
+            return devices.first?.id
+        }
+        let targetIndex: Int
+        switch direction {
+        case .left:
+            targetIndex = max(0, idx - 1)
+        case .right:
+            targetIndex = min(devices.count - 1, idx + 1)
+        case .up:
+            targetIndex = idx >= cols ? (idx - cols) : idx
+        case .down:
+            let next = idx + cols
+            if next < devices.count {
+                targetIndex = next
+            } else {
+                let currentRow = idx / cols
+                let lastRow = (devices.count - 1) / cols
+                targetIndex = currentRow < lastRow ? (devices.count - 1) : idx
+            }
+        }
+        return devices[targetIndex].id
+    }
+}
+
 /// Sidebar navigation category for macOS and iPadOS.
 /// Retains all cases for full backward compatibility while `sidebarPrimaryCategories` drives the streamlined Jump Desktop sidebar.
 public enum DeviceCategory: String, CaseIterable, Identifiable, Sendable {
@@ -70,6 +114,8 @@ public struct DeviceListView: View {
 
     @State private var selectedCategory: DeviceCategory = .all
     @State private var selectedDeviceID: UUID?
+    @State private var dismissedDuplicateBanner = false
+    @State private var measuredGridWidth: CGFloat = 760
     @State private var sidebarTagFilter: String = ""
     @State private var showingAddSheet = false
     @State private var showingQuickConnectSheet = false
@@ -670,6 +716,44 @@ public struct DeviceListView: View {
                         .padding(.horizontal, 20)
                     }
 
+                    // One-click non-destructive Duplicate Merge Banner (visible only when duplicates exist)
+                    if selectedCategory == .all && viewModel.selectedTag == nil && !viewModel.hasActiveFilters
+                        && viewModel.duplicateDeviceCount > 0 && !dismissedDuplicateBanner {
+                        HStack(spacing: 10) {
+                            Image(systemName: "sparkles")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(tokens.ctaColor)
+                            Text(AppLocalization.format("%d duplicate computers found in your library", viewModel.duplicateDeviceCount))
+                                .font(.system(size: 12.5, weight: .medium))
+                                .monospacedDigit()
+                                .foregroundStyle(tokens.inkPrimaryColor)
+                            Spacer()
+                            Button {
+                                _ = viewModel.removeDuplicateDevices()
+                            } label: {
+                                Text(AppLocalization.string("Merge Duplicates"))
+                            }
+                            .buttonStyle(AetherPrimaryCapsuleButtonStyle(tokens: tokens))
+                            .accessibilityIdentifier("merge-duplicate-computers-button")
+
+                            Button {
+                                dismissedDuplicateBanner = true
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(tokens.inkMutedColor)
+                                    .frame(width: 26, height: 26)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(AppLocalization.string("Dismiss"))
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 9)
+                        .background(tokens.panelColor, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(tokens.panelBorderColor, lineWidth: 0.85))
+                        .padding(.horizontal, 20)
+                    }
+
                     // Dedicated Bonjour View (ONLY when user explicitly clicks 'Nearby (Bonjour)' in Sidebar)
                     if selectedCategory == .nearby && viewModel.selectedTag == nil {
                         bonjourDedicatedView
@@ -735,10 +819,58 @@ public struct DeviceListView: View {
                             .animation(libraryTransitionAnimation, value: selectedCategory)
                             .animation(libraryTransitionAnimation, value: viewModel.selectedTag)
                             .animation(libraryTransitionAnimation, value: viewModel.devices.map(\.id))
+                            #if os(macOS)
+                            .focusable()
+                            .focusEffectDisabled()
+                            .onKeyPress(.leftArrow) {
+                                moveKeyboardSelection(.left, in: devices)
+                                return .handled
+                            }
+                            .onKeyPress(.rightArrow) {
+                                moveKeyboardSelection(.right, in: devices)
+                                return .handled
+                            }
+                            .onKeyPress(.upArrow) {
+                                moveKeyboardSelection(.up, in: devices)
+                                return .handled
+                            }
+                            .onKeyPress(.downArrow) {
+                                moveKeyboardSelection(.down, in: devices)
+                                return .handled
+                            }
+                            .onKeyPress(.return) {
+                                guard let id = selectedDeviceID,
+                                      let target = devices.first(where: { $0.id == id }) else {
+                                    return .ignored
+                                }
+                                openSession(for: target)
+                                return .handled
+                            }
+                            .onKeyPress(.escape) {
+                                guard selectedDeviceID != nil else { return .ignored }
+                                selectedDeviceID = nil
+                                return .handled
+                            }
+                            .onKeyPress(keys: [.delete, .deleteForward]) { _ in
+                                guard let id = selectedDeviceID,
+                                      let target = devices.first(where: { $0.id == id }) else {
+                                    return .ignored
+                                }
+                                pendingDeletion = target
+                                return .handled
+                            }
+                            #endif
                         }
                     }
                 }
                 .padding(.vertical, 18)
+                .background(
+                    GeometryReader { proxy in
+                        Color.clear.onChange(of: proxy.size.width, initial: true) { _, width in
+                            if width > 0 { measuredGridWidth = width }
+                        }
+                    }
+                )
             }
         }
         .confirmationDialog(
@@ -1012,7 +1144,7 @@ public struct DeviceListView: View {
                                     .font(.system(size: 13, weight: .semibold))
                                     .foregroundStyle(tokens.inkPrimaryColor)
                                     .lineLimit(1)
-                                Text("\(discovered.host):\(discovered.port)")
+                                Text(discovered.displayAddress)
                                     .font(.system(size: 11.5, design: .monospaced))
                                     .monospacedDigit()
                                     .foregroundStyle(tokens.inkMutedColor)
@@ -1210,7 +1342,7 @@ public struct DeviceListView: View {
         }
 
         Button {
-            let address = "\(device.host):\(device.port)"
+            let address = device.displayAddress
             #if canImport(UIKit)
             UIPasteboard.general.string = address
             #elseif canImport(AppKit)
@@ -1275,6 +1407,18 @@ public struct DeviceListView: View {
 
     private func isDeviceLive(_ device: RemoteDevice) -> Bool {
         sessionRegistry.sessions.contains { $0.viewModel.device.id == device.id }
+    }
+
+    private func moveKeyboardSelection(_ direction: LibraryKeyboardNavigator.Direction, in devices: [RemoteDevice]) {
+        let cols = isListLayout
+            ? 1
+            : LibraryKeyboardNavigator.estimatedGridColumnCount(containerWidth: measuredGridWidth)
+        selectedDeviceID = LibraryKeyboardNavigator.moveSelection(
+            currentID: selectedDeviceID,
+            devices: devices,
+            direction: direction,
+            columnsCount: cols
+        )
     }
 
     private func openSession(for device: RemoteDevice, observeOnly: Bool? = nil) {
@@ -1455,7 +1599,7 @@ private struct DeviceListRowView: View {
 
             Spacer(minLength: 8)
 
-            Text("\(device.host):\(device.port)")
+            Text(device.displayAddress)
                 .font(.system(size: 12, design: .monospaced))
                 .monospacedDigit()
                 .foregroundStyle(tokens.inkMutedColor)

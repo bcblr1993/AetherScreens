@@ -343,7 +343,7 @@ public final class DeviceListViewModel: ObservableObject {
         return result
     }
 
-    /// Add a new device manually
+    /// Add a new device manually, updating in-place if an identical endpoint + account already exists.
     public func addDevice(
         name: String,
         host: String,
@@ -353,7 +353,7 @@ public final class DeviceListViewModel: ObservableObject {
         macAddress: String? = nil,
         username: String? = nil
     ) {
-        let dev = RemoteDevice(
+        let candidate = RemoteDevice(
             name: name,
             host: host,
             port: port,
@@ -363,14 +363,28 @@ public final class DeviceListViewModel: ObservableObject {
             isOnline: true,
             macAddress: macAddress
         )
-        if !store.addDevice(dev, password: password) {
+        let key = deduplicationKey(for: candidate)
+        let deviceToSave: RemoteDevice
+        if let existing = devices.first(where: { deduplicationKey(for: $0) == key }) {
+            var updated = existing
+            if !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                updated.name = name
+            }
+            if let macAddress, !macAddress.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                updated.macAddress = macAddress
+            }
+            deviceToSave = updated
+        } else {
+            deviceToSave = candidate
+        }
+        if !store.addDevice(deviceToSave, password: password) {
             errorMessage = "Computer saved, but its password could not be saved to Keychain. Re-enter it after restarting the app."
         }
         reload()
         Task { [weak self] in await self?.syncService.notifyLibraryChanged() }
     }
 
-    public static func normalizedHostKey(_ host: String) -> String {
+    nonisolated public static func normalizedHostKey(_ host: String) -> String {
         var trimmed = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         while trimmed.hasSuffix(".") {
             trimmed.removeLast()
@@ -435,8 +449,9 @@ public final class DeviceListViewModel: ObservableObject {
         return duplicates
     }
 
-    /// Removes redundant saved computers sharing the same host, port, protocol, and username,
-    /// keeping the entry with the most metadata/credentials/recency.
+    /// Non-destructively merges and removes redundant saved computers sharing the same host, port,
+    /// protocol, and username — preserving favorites, unioned tags, notes, SSH/WOL config, newest
+    /// connection timestamp, thumbnails, and any saved Keychain password before deleting duplicates.
     @discardableResult
     public func removeDuplicateDevices() -> Int {
         var grouped: [String: [RemoteDevice]] = [:]
@@ -451,7 +466,95 @@ public final class DeviceListViewModel: ObservableObject {
                 if lhsScore != rhsScore { return lhsScore > rhsScore }
                 return (lhs.lastConnected ?? .distantPast) > (rhs.lastConnected ?? .distantPast)
             }
-            for duplicate in ranked.dropFirst() {
+            var survivor = ranked[0]
+            let siblings = Array(ranked.dropFirst())
+
+            survivor.isFavorite = ranked.contains(where: \.isFavorite)
+            survivor.isTailscaleNode = ranked.contains(where: \.isTailscaleNode)
+            survivor.isOnline = ranked.contains(where: \.isOnline)
+            if let latest = ranked.compactMap(\.lastConnected).max() {
+                survivor.lastConnected = latest
+            }
+
+            var mergedTags: [String] = []
+            for entry in ranked {
+                for rawTag in entry.tags {
+                    let trimmed = rawTag.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !trimmed.isEmpty else { continue }
+                    if !mergedTags.contains(where: { $0.caseInsensitiveCompare(trimmed) == .orderedSame }) {
+                        mergedTags.append(trimmed)
+                    }
+                }
+            }
+            survivor.tags = mergedTags
+
+            if survivor.macAddress?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false {
+                survivor.macAddress = siblings.compactMap(\.macAddress).first { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            }
+            if survivor.notes?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false {
+                survivor.notes = siblings.compactMap(\.notes).first { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            }
+            if survivor.ssh == nil {
+                survivor.ssh = siblings.compactMap(\.ssh).first
+            }
+            if survivor.desktopWidth == nil {
+                survivor.desktopWidth = siblings.compactMap(\.desktopWidth).first
+            }
+            if survivor.desktopHeight == nil {
+                survivor.desktopHeight = siblings.compactMap(\.desktopHeight).first
+            }
+            if survivor.remoteAudioEnabled == nil {
+                survivor.remoteAudioEnabled = siblings.compactMap(\.remoteAudioEnabled).first
+            }
+            if survivor.autoFitResolution == nil {
+                survivor.autoFitResolution = siblings.compactMap(\.autoFitResolution).first
+            }
+            if survivor.wakeBeforeConnect == nil {
+                survivor.wakeBeforeConnect = siblings.compactMap(\.wakeBeforeConnect).first
+            }
+            if survivor.sharedDirectoryPath?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false {
+                survivor.sharedDirectoryPath = siblings.compactMap(\.sharedDirectoryPath).first { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            }
+            if survivor.sharedDirectoryReadOnly == nil {
+                survivor.sharedDirectoryReadOnly = siblings.compactMap(\.sharedDirectoryReadOnly).first
+            }
+            if survivor.curtainOnConnect == nil {
+                survivor.curtainOnConnect = siblings.compactMap(\.curtainOnConnect).first
+            }
+            if survivor.curtainMessage?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false {
+                survivor.curtainMessage = siblings.compactMap(\.curtainMessage).first { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            }
+            if survivor.defaultObserveOnly == nil {
+                survivor.defaultObserveOnly = siblings.compactMap(\.defaultObserveOnly).first
+            }
+            if survivor.defaultScalingMode == nil {
+                survivor.defaultScalingMode = siblings.compactMap(\.defaultScalingMode).first
+            }
+
+            var migratedPassword: String? = nil
+            if store.getPassword(for: survivor) == nil {
+                for sibling in siblings {
+                    if let pwd = store.getPassword(for: sibling), !pwd.isEmpty {
+                        migratedPassword = pwd
+                        break
+                    }
+                }
+            }
+
+            if ThumbnailStore.shared.getThumbnail(for: survivor.id) == nil {
+                for sibling in siblings {
+                    if let thumb = ThumbnailStore.shared.getThumbnail(for: sibling.id) {
+                        ThumbnailStore.shared.saveThumbnail(thumb, for: survivor.id)
+                        break
+                    }
+                }
+            }
+
+            if survivor != ranked[0] || migratedPassword != nil {
+                _ = store.updateDevice(survivor, password: migratedPassword)
+            }
+
+            for duplicate in siblings {
                 if store.deleteDevice(duplicate) {
                     removed += 1
                 }

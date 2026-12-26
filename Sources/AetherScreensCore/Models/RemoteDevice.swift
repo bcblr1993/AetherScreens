@@ -70,6 +70,20 @@ public struct RemoteDevice: Codable, Identifiable, Equatable, Sendable {
     public var defaultObserveOnly: Bool?
     public var defaultScalingMode: DisplayScalingMode?
 
+    /// Clean hostname for UI presentation without trailing mDNS root dots (e.g. `office-mac.local.` -> `office-mac.local`).
+    public var displayHost: String {
+        var trimmed = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        while trimmed.count > 1 && trimmed.hasSuffix(".") {
+            trimmed.removeLast()
+        }
+        return trimmed
+    }
+
+    /// Clean `host:port` string for UI presentation and clipboard copying.
+    public var displayAddress: String {
+        "\(displayHost):\(port)"
+    }
+
     public init(
         id: UUID = UUID(),
         name: String,

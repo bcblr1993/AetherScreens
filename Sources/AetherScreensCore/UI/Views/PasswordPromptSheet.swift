@@ -86,11 +86,19 @@ public struct PasswordPromptSheet: View {
                 .foregroundStyle(tokens.inkMutedColor)
                 .multilineTextAlignment(.center)
 
-            Text(host)
+            Text(displayHost)
                 .font(.system(size: 11, design: .monospaced))
                 .foregroundStyle(tokens.inkMutedColor.opacity(0.8))
         }
         .padding(.top, 4)
+    }
+
+    private var displayHost: String {
+        var trimmed = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        while trimmed.count > 1 && trimmed.hasSuffix(".") {
+            trimmed.removeLast()
+        }
+        return trimmed
     }
 
     private var promptSubtitle: String {

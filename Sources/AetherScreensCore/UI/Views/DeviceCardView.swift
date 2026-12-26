@@ -62,7 +62,7 @@ public struct DeviceCardView: View {
 
     private var showsSecondaryHostLine: Bool {
         let trimmedName = device.name.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedHost = device.host.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedHost = device.displayHost
         guard !trimmedName.isEmpty, !trimmedHost.isEmpty else { return false }
         return trimmedName.caseInsensitiveCompare(trimmedHost) != .orderedSame
             && !trimmedName.localizedCaseInsensitiveContains(trimmedHost)
@@ -163,7 +163,7 @@ public struct DeviceCardView: View {
                         )
 
                         if showsSecondaryHostLine {
-                            Text(device.host)
+                            Text(device.displayHost)
                                 .font(.system(size: 11, design: .monospaced))
                                 .monospacedDigit()
                                 .foregroundStyle(tokens.inkMutedColor)

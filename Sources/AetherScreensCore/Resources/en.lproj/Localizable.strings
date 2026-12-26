@@ -964,3 +964,5 @@
 "Pull Remote Clipboard" = "Pull Remote Clipboard";
 "Copy Address" = "Copy Address";
 "Address copied" = "Address copied";
+"%d duplicate computers found in your library" = "%d duplicate computers found in your library";
+"Merge Duplicates" = "Merge Duplicates";

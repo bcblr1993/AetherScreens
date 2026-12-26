@@ -964,3 +964,5 @@
 "Pull Remote Clipboard" = "拉取远端剪贴板";
 "Copy Address" = "复制地址";
 "Address copied" = "已复制地址";
+"%d duplicate computers found in your library" = "设备库中发现 %d 台重复电脑";
+"Merge Duplicates" = "合并去重";

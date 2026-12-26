@@ -31,9 +31,19 @@ public enum QuickSwitcherEngine {
                 || dev.tags.contains(where: { $0.localizedCaseInsensitiveContains(lowered) })
         }
 
-        let matchedNearby = trimmed.isEmpty ? nearbyMacs : nearbyMacs.filter { mac in
+        let savedRFBHostPorts = Set(
+            devices
+                .filter { $0.remoteProtocol == .rfb }
+                .map { "\(DeviceListViewModel.normalizedHostKey($0.host)):\($0.port)" }
+        )
+        let unsavedNearby = nearbyMacs.filter { mac in
+            !savedRFBHostPorts.contains("\(DeviceListViewModel.normalizedHostKey(mac.host)):\(mac.port)")
+        }
+
+        let matchedNearby = trimmed.isEmpty ? unsavedNearby : unsavedNearby.filter { mac in
             mac.name.localizedCaseInsensitiveContains(lowered)
                 || mac.host.localizedCaseInsensitiveContains(lowered)
+                || mac.displayHost.localizedCaseInsensitiveContains(lowered)
         }
 
         let quickTarget = parseQuickTarget(trimmed)
@@ -149,7 +159,7 @@ public struct QuickSwitcherView: View {
             rows.append(PaletteRow(
                 id: "session-\(entry.id.uuidString)",
                 title: entry.title,
-                subtitle: "\(entry.viewModel.device.host):\(entry.viewModel.device.port)",
+                subtitle: entry.viewModel.device.displayAddress,
                 badge: AppLocalization.string("Focus"),
                 icon: "macwindow",
                 deviceType: nil,
@@ -166,7 +176,7 @@ public struct QuickSwitcherView: View {
             rows.append(PaletteRow(
                 id: "device-\(device.id.uuidString)",
                 title: device.name,
-                subtitle: "\(device.host):\(device.port) · \(device.remoteProtocol == .rdp ? "RDP" : "VNC")",
+                subtitle: "\(device.displayAddress) · \(device.remoteProtocol == .rdp ? "RDP" : "VNC")",
                 badge: device.tags.first ?? (device.remoteProtocol == .rdp ? "RDP" : "VNC"),
                 icon: device.deviceType.systemIcon,
                 deviceType: device.deviceType,
@@ -186,7 +196,7 @@ public struct QuickSwitcherView: View {
             rows.append(PaletteRow(
                 id: "nearby-\(mac.id)",
                 title: mac.name,
-                subtitle: "\(mac.host):\(mac.port)",
+                subtitle: mac.displayAddress,
                 badge: "Bonjour",
                 icon: "dot.radiowaves.left.and.right",
                 deviceType: .mac,

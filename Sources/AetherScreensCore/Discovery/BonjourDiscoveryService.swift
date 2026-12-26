@@ -10,6 +10,19 @@ public struct DiscoveredMac: Identifiable, Equatable, Hashable, Sendable {
     public let port: UInt16
     public let isScreenSharing: Bool
 
+    /// Clean hostname for UI presentation without trailing mDNS root dots.
+    public var displayHost: String {
+        var trimmed = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        while trimmed.count > 1 && trimmed.hasSuffix(".") {
+            trimmed.removeLast()
+        }
+        return trimmed
+    }
+
+    public var displayAddress: String {
+        "\(displayHost):\(port)"
+    }
+
     public init(name: String, host: String, port: UInt16 = RFBConstants.defaultPort, isScreenSharing: Bool = true) {
         self.name = name
         self.host = host
