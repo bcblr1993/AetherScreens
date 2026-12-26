@@ -88,6 +88,7 @@ struct FileUploadSheet: View {
                                         .foregroundStyle(tokens.inkMutedColor)
                                 }
                                 .menuStyle(.borderlessButton)
+                                .fixedSize()
                                 .accessibilityIdentifier("file-upload-recent-menu")
                             }
                         }

@@ -132,7 +132,11 @@ public struct AddDeviceSheet: View {
                     Text(AppLocalization.string(isQuickConnect ? "Quick Connect" : "Add Computer"))
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(tokens.inkPrimaryColor)
-                    Text(AppLocalization.string("Enter an IP or hostname; advanced tunnel and display options are tucked below."))
+                    Text(AppLocalization.string(
+                        isQuickConnect
+                            ? "Enter an IP or hostname to connect immediately; advanced tunnel and display options are tucked below."
+                            : "Enter an IP or hostname; advanced tunnel and display options are tucked below."
+                    ))
                         .font(.system(size: 11.5))
                         .foregroundStyle(tokens.inkMutedColor)
                         .lineLimit(1)
@@ -195,7 +199,7 @@ public struct AddDeviceSheet: View {
                             tokens: tokens,
                             isEmphasized: true
                         ) {
-                            TextField("10.8.5.251", text: $host)
+                            TextField("192.0.2.10", text: $host)
                                 .focused($hostFocused)
                                 .font(.system(size: 13, design: .monospaced))
                                 .monospacedDigit()
@@ -401,7 +405,7 @@ public struct AddDeviceSheet: View {
         }
         .background(tokens.stageColor)
         #if os(macOS)
-        .frame(width: 488, height: showAdvancedOptions ? 640 : 472)
+        .frame(width: 500, height: 536)
         #endif
         .onAppear {
             hostFocused = true

@@ -932,7 +932,7 @@
 "No matching tags" = "无匹配标签";
 "Default" = "默认";
 "Search computers or IP" = "搜索名称或 IP";
-"Automatically discovered Macs on your local network" = "局域网自动发现的设备（不再占用主界面，点击即可保存至机器库）";
+"Automatically discovered Macs on your local network" = "局域网内自动发现的 Mac 电脑";
 "No nearby Macs discovered yet" = "暂未发现局域网内的 Mac";
 "Turn on Screen Sharing in macOS System Settings > General > Sharing on target Macs." = "请在目标 Mac 的「系统设置 > 通用 > 共享」中开启屏幕共享。";
 "Enter an IP or hostname to add a remote machine in seconds." = "仅需填写 IP 或主机名，几秒即可手动添加远程机器。";
@@ -966,3 +966,11 @@
 "Address copied" = "已复制地址";
 "%d duplicate computers found in your library" = "设备库中发现 %d 台重复电脑";
 "Merge Duplicates" = "合并去重";
+"Enter an IP or hostname to connect immediately; advanced tunnel and display options are tucked below." = "输入 IP 或域名即可直连；SSH 跳板与显示等高级参数已自动折叠。";
+"Enter Windows account credentials for %@" = "请输入 %@ 的 Windows 账户名与密码";
+"Leave blank for VNC password" = "仅用 VNC 密码可留空";
+"Windows RDP requires a valid username and account credential." = "Windows 远程桌面 (RDP) 需要有效的用户名与账户凭据。";
+"Local Network access is turned off for AetherScreens. Enable it in System Settings > Privacy & Security > Local Network." = "macOS 本地网络访问权限未开启，请在「系统设置 > 隐私与安全性 > 本地网络」中允许 AetherScreens。";
+"Switch to Observe Only Mode" = "切换为仅观察模式";
+"Switch to Control Mode" = "切换为控制模式";
+"Back" = "返回";

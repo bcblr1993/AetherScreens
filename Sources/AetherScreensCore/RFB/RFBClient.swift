@@ -22,6 +22,7 @@ public final class RFBClient: @unchecked Sendable {
     public private(set) var colorDepth: RFBColorDepth
     public let framebuffer: Framebuffer
     public var isNativeDisplaySession: Bool { appleRecordCodec != nil }
+    public private(set) var serverSupportsMacAccountAuth: Bool = false
 
     public private(set) var state: State = .disconnected {
         didSet {
@@ -110,6 +111,7 @@ public final class RFBClient: @unchecked Sendable {
     private var decryptedReadBuffer = ByteReadBuffer()
     private var firstFrameDeadline: NativeFirstFrameDeadline?
     private var appleClipboard = false
+    private var isAwaitingInteractiveCredentials = false
     private var appleFileCopyReceiver: AppleFileCopyReceiveWorker?
     private var appleFileCopySender: AppleFileCopySendWorker?
     private var appleClipboardRequestPending = false
@@ -193,6 +195,8 @@ public final class RFBClient: @unchecked Sendable {
         extendedClipboard = false
         pendingClipboard = nil
         appleServerBanner = false
+        serverSupportsMacAccountAuth = false
+        isAwaitingInteractiveCredentials = false
         appleClipboard = false
         appleClipboardRequestPending = false
         appleClipboardRefetchRequested = false
@@ -233,7 +237,14 @@ public final class RFBClient: @unchecked Sendable {
                 self.startHandshake()
             case .waiting(let error):
                 AppLogger.shared.info("Waiting for network: \(error.localizedDescription)", category: "Network")
-                if case .posix(.ECONNREFUSED) = error {
+                if conn.currentPath?.unsatisfiedReason == .localNetworkDenied {
+                    self.queue.asyncAfter(deadline: .now() + 8) { [weak self, weak conn] in
+                        guard let self, let conn, self.connection === conn,
+                              self.state == .connecting,
+                              conn.currentPath?.unsatisfiedReason == .localNetworkDenied else { return }
+                        self.handleFailure(Self.localNetworkDeniedMessage)
+                    }
+                } else if case .posix(.ECONNREFUSED) = error {
                     self.handleFailure(Self.transportFailureMessage(error, state: self.state))
                 }
             case .failed(let error):
@@ -248,8 +259,13 @@ public final class RFBClient: @unchecked Sendable {
         }
 
         conn.start(queue: queue)
-        queue.asyncAfter(deadline: .now() + 20) { [weak self, weak conn] in
+        scheduleHandshakeDeadline(for: conn)
+    }
+
+    private func scheduleHandshakeDeadline(for conn: NWConnection, seconds: TimeInterval = 20) {
+        queue.asyncAfter(deadline: .now() + seconds) { [weak self, weak conn] in
             guard let self = self, let conn = conn, self.connection === conn else { return }
+            guard !self.isAwaitingInteractiveCredentials else { return }
             switch self.state {
             case .connecting, .negotiatingVersion, .authenticating, .initializing: break
             default: return
@@ -290,6 +306,7 @@ public final class RFBClient: @unchecked Sendable {
         appleWrapKey = nil
         decryptedReadBuffer.clear(keepingCapacity: false)
         firstFrameDeadline = nil
+        isAwaitingInteractiveCredentials = false
         inputLock.unlock()
         AppLogger.shared.info("Disconnecting session with \(host)", category: "Network")
         stopTransportReports()
@@ -422,6 +439,7 @@ public final class RFBClient: @unchecked Sendable {
     }
 
     private func selectSecurityType(from types: [RFBConstants.SecurityType]) {
+        serverSupportsMacAccountAuth = types.contains(.ardDiffieHellman) || types.contains(.ardAuth33) || types.contains(.ardAuth35) || types.contains(.ardAuth36)
         if let key = experimentalAppleSRPKey {
             guard appleServerBanner, experimentalAppleCursor, experimentalAppleEncryption,
                   types.contains(.ardAuth33), let username, !username.isEmpty,
@@ -453,15 +471,18 @@ public final class RFBClient: @unchecked Sendable {
             }
         } else if types.contains(.ardDiffieHellman), let request = onRequestMacAccount {
             let pendingConnection = connection
+            isAwaitingInteractiveCredentials = true
             request { [weak self] account, password in
                 guard let self else { return }
                 self.queue.async {
                     guard self.connection === pendingConnection, self.state == .authenticating else { return }
+                    self.isAwaitingInteractiveCredentials = false
                     guard let account = account?.trimmingCharacters(in: .whitespacesAndNewlines),
                           !account.isEmpty, let password, !password.isEmpty else {
                         self.handleFailure("Mac account username and password required")
                         return
                     }
+                    if let pendingConnection { self.scheduleHandshakeDeadline(for: pendingConnection) }
                     self.username = account
                     self.password = password
                     self.sendData(Data([30])) { self.performARDAuth(username: account) }
@@ -560,14 +581,17 @@ public final class RFBClient: @unchecked Sendable {
         if let password = password, !password.isEmpty {
             authenticate(password)
         } else if let request = onRequestPassword {
+            isAwaitingInteractiveCredentials = true
             request { [weak self] entered in
                 guard let self else { return }
                 self.queue.async {
                     guard self.connection === pendingConnection, self.state == .authenticating else { return }
+                    self.isAwaitingInteractiveCredentials = false
                     guard let entered, !entered.isEmpty else {
                         self.handleFailure("Mac account password required")
                         return
                     }
+                    if let pendingConnection { self.scheduleHandshakeDeadline(for: pendingConnection) }
                     self.password = entered
                     authenticate(entered)
                 }
@@ -583,16 +607,19 @@ public final class RFBClient: @unchecked Sendable {
             self.executeVNCChallenge(withPassword: pwd)
         } else if let onRequest = self.onRequestPassword {
             let pendingConnection = connection
+            isAwaitingInteractiveCredentials = true
             AppLogger.shared.info("No saved password. Requesting user input via modal sheet...", category: "Auth")
             onRequest { [weak self] enteredPwd in
                 guard let self = self else { return }
                 self.queue.async {
                     guard self.connection === pendingConnection, self.state == .authenticating else { return }
+                    self.isAwaitingInteractiveCredentials = false
                     guard let pwd = enteredPwd, !pwd.isEmpty else {
                         AppLogger.shared.warning("User cancelled password prompt", category: "Auth")
                         self.handleFailure("VNC Password required to connect")
                         return
                     }
+                    if let pendingConnection { self.scheduleHandshakeDeadline(for: pendingConnection) }
                     self.password = pwd
                     AppLogger.shared.info("Password entered, executing challenge...", category: "Auth")
                     self.executeVNCChallenge(withPassword: pwd)
@@ -2059,6 +2086,8 @@ public final class RFBClient: @unchecked Sendable {
         }
     }
 
+    static let localNetworkDeniedMessage = "Local Network access is turned off for AetherScreens. Enable it in System Settings > Privacy & Security > Local Network."
+
     static let closedBeforeHandshakeMessage = "The remote computer closed the connection before Screen Sharing responded. Check that Screen Sharing is enabled on it and that no proxy, VPN or firewall intercepts the connection."
 
     /// A close with nothing received during version negotiation usually means the port is not a VNC server
@@ -2087,6 +2116,7 @@ public final class RFBClient: @unchecked Sendable {
         appleWrapKey = nil
         decryptedReadBuffer.clear(keepingCapacity: false)
         firstFrameDeadline = nil
+        isAwaitingInteractiveCredentials = false
         inputLock.unlock()
         AppLogger.shared.error("Session failed: \(message)", category: "RFB")
         stopTransportReports()

@@ -188,6 +188,12 @@ public final class SessionViewModel: ObservableObject, Identifiable {
     @Published public var requiresMacAccountPrompt = false
     private var macAccountContinuation: ((String?, String?) -> Void)?
 
+    public var allowsOptionalMacAccountPrompt: Bool {
+        !isRDP && !requiresMacAccountPrompt && device.deviceType == .mac
+            && (client.username ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && (client.serverSupportsMacAccountAuth || passwordContinuation == nil)
+    }
+
     @Published public var actualSizeZoomScale: CGFloat = 2
     public let preferredScalingMode: RemoteDevice.DisplayScalingMode
     private var hasAppliedInitialScalingMode = false
@@ -1009,11 +1015,24 @@ public final class SessionViewModel: ObservableObject, Identifiable {
     /// Submit entered password to active RFB handshake
     public func submitPassword(_ pwd: String, rememberInKeychain: Bool, accountUsername: String? = nil) {
         passwordSaveNotice = nil
+        let trimmedAccount = accountUsername?.trimmingCharacters(in: .whitespacesAndNewlines)
         if isRDP {
+            if let trimmedAccount, !trimmedAccount.isEmpty {
+                rdpClient?.username = trimmedAccount
+            }
             rdpClient?.password = pwd
-            if rememberInKeychain && canRememberPassword {
-                if !deviceStore.updatePassword(pwd, for: device) {
-                    passwordSaveNotice = "This connection can continue, but its password was not saved to Keychain. Re-enter it after restarting the app."
+            if canRememberPassword {
+                if let trimmedAccount, !trimmedAccount.isEmpty, trimmedAccount != device.username {
+                    var updated = device
+                    updated.username = trimmedAccount
+                    updated.authMethod = .windowsCredentials
+                    if !deviceStore.updateDevice(updated, password: rememberInKeychain ? pwd : nil) && rememberInKeychain {
+                        passwordSaveNotice = "This connection can continue, but its password was not saved to Keychain. Re-enter it after restarting the app."
+                    }
+                } else if rememberInKeychain {
+                    if !deviceStore.updatePassword(pwd, for: device) {
+                        passwordSaveNotice = "This connection can continue, but its password was not saved to Keychain. Re-enter it after restarting the app."
+                    }
                 }
             }
             isPromptingPassword = false
@@ -1021,7 +1040,7 @@ public final class SessionViewModel: ObservableObject, Identifiable {
             return
         }
         if let accountContinuation = macAccountContinuation {
-            guard let account = accountUsername?.trimmingCharacters(in: .whitespacesAndNewlines), !account.isEmpty else { return }
+            guard let account = trimmedAccount, !account.isEmpty else { return }
             macAccountContinuation = nil
             if canRememberPassword {
                 var updated = device
@@ -1035,6 +1054,24 @@ public final class SessionViewModel: ObservableObject, Identifiable {
             accountContinuation(account, pwd)
             return
         }
+        if let account = trimmedAccount, !account.isEmpty,
+           (client.username ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            client.username = account
+            client.password = pwd
+            if canRememberPassword {
+                var updated = device
+                updated.username = account
+                updated.authMethod = .macAccount
+                if !deviceStore.updateDevice(updated, password: rememberInKeychain ? pwd : nil) && rememberInKeychain {
+                    passwordSaveNotice = "This connection can continue, but its password was not saved to Keychain. Re-enter it after restarting the app."
+                }
+            }
+            isPromptingPassword = false
+            passwordContinuation = nil
+            client.disconnect()
+            startSession(preservingReconnectBudget: true)
+            return
+        }
         client.password = pwd
         if rememberInKeychain && canRememberPassword {
             if !deviceStore.updatePassword(pwd, for: device) {
@@ -1044,9 +1081,11 @@ public final class SessionViewModel: ObservableObject, Identifiable {
         isPromptingPassword = false
         let cont = passwordContinuation
         passwordContinuation = nil
-        if let cont {
+        if case .failed = client.state {
+            reconnectSession()
+        } else if let cont {
             cont(pwd)
-        } else if case .failed = client.state {
+        } else if client.state == .disconnected {
             reconnectSession()
         }
     }

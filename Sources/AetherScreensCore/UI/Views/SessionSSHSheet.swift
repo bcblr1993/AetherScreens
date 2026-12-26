@@ -102,7 +102,7 @@ struct SessionSSHSheet: View {
                     .font(.system(size: 12))
                     .foregroundStyle(tokens.inkMutedColor)
                 Spacer()
-                Text("\(prompt.settings.server.host):\(prompt.settings.server.port)")
+                Text(verbatim: "\(prompt.settings.server.host):\(prompt.settings.server.port)")
                     .font(.system(size: 12, weight: .medium, design: .monospaced))
                     .monospacedDigit()
                     .foregroundStyle(tokens.inkPrimaryColor)

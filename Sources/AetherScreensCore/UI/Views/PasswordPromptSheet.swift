@@ -11,6 +11,8 @@ public struct PasswordPromptSheet: View {
     public let errorMessage: String?
     public let canRememberPassword: Bool
     public let requiresMacAccount: Bool
+    public let allowsOptionalMacAccount: Bool
+    public let isWindowsRDP: Bool
     public let onSubmit: (String, String?, Bool) -> Void
     public let onCancel: () -> Void
 
@@ -31,6 +33,8 @@ public struct PasswordPromptSheet: View {
         errorMessage: String? = nil,
         canRememberPassword: Bool = true,
         requiresMacAccount: Bool = false,
+        allowsOptionalMacAccount: Bool = false,
+        isWindowsRDP: Bool = false,
         onSubmit: @escaping (String, String?, Bool) -> Void,
         onCancel: @escaping () -> Void
     ) {
@@ -40,8 +44,13 @@ public struct PasswordPromptSheet: View {
         self.errorMessage = errorMessage
         self.canRememberPassword = canRememberPassword
         self.requiresMacAccount = requiresMacAccount
+        self.allowsOptionalMacAccount = allowsOptionalMacAccount
+        self.isWindowsRDP = isWindowsRDP
         self.onSubmit = onSubmit
         self.onCancel = onCancel
+        if let username, !username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            _accountUsername = State(initialValue: username)
+        }
     }
 
     public var body: some View {
@@ -62,7 +71,13 @@ public struct PasswordPromptSheet: View {
         #endif
         .background(tokens.stageColor)
         .onAppear {
-            focusedField = requiresMacAccount ? .username : .password
+            if isWindowsRDP {
+                focusedField = accountUsername.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? .username : .password
+            } else if requiresMacAccount || allowsOptionalMacAccount {
+                focusedField = .username
+            } else {
+                focusedField = .password
+            }
         }
     }
 
@@ -101,18 +116,59 @@ public struct PasswordPromptSheet: View {
         return trimmed
     }
 
+    private var showsUsernameField: Bool {
+        isWindowsRDP || requiresMacAccount || allowsOptionalMacAccount
+    }
+
+    private var requiresNonEmptyUsername: Bool {
+        isWindowsRDP || requiresMacAccount
+    }
+
+    private var trimmedAccountUsername: String {
+        accountUsername.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     private var promptSubtitle: String {
-        if requiresMacAccount {
+        if isWindowsRDP {
+            return AppLocalization.format("Enter Windows account credentials for %@", deviceName)
+        }
+        if requiresMacAccount || allowsOptionalMacAccount {
             return AppLocalization.string("Enter your Mac account username and password")
         }
-        if let username {
+        if let username, !username.isEmpty {
             return AppLocalization.format("Enter the Mac account password for %@", username)
         }
         return AppLocalization.format("Enter the VNC password for %@", deviceName)
     }
 
+    private var usernameLabel: String {
+        if isWindowsRDP {
+            return AppLocalization.string("Username")
+        }
+        if allowsOptionalMacAccount {
+            return AppLocalization.string("Username (Optional)")
+        }
+        return AppLocalization.string("Mac Account Username")
+    }
+
+    private var usernamePlaceholder: String {
+        if isWindowsRDP {
+            return AppLocalization.string("Username")
+        }
+        if allowsOptionalMacAccount {
+            return AppLocalization.string("Leave blank for VNC password")
+        }
+        return AppLocalization.string("Mac Account Username")
+    }
+
     private var passwordLabel: String {
-        AppLocalization.string(username == nil && !requiresMacAccount ? "VNC Password" : "Mac Account Password")
+        if isWindowsRDP {
+            return AppLocalization.string("Password")
+        }
+        if !trimmedAccountUsername.isEmpty || requiresMacAccount || (username?.isEmpty == false) {
+            return AppLocalization.string("Mac Account Password")
+        }
+        return AppLocalization.string("VNC Password")
     }
 
     private func errorBanner(_ message: String) -> some View {
@@ -131,17 +187,17 @@ public struct PasswordPromptSheet: View {
 
     private var fieldsSection: some View {
         VStack(alignment: .leading, spacing: 12) {
-            if requiresMacAccount {
+            if showsUsernameField {
                 AetherFieldContainer(
-                    label: AppLocalization.string("Mac Account Username"),
+                    label: usernameLabel,
                     tokens: tokens,
                     isEmphasized: focusedField == .username
                 ) {
-                    TextField(AppLocalization.string("Mac Account Username"), text: $accountUsername)
+                    TextField(usernamePlaceholder, text: $accountUsername)
                         .focused($focusedField, equals: .username)
+                        .autocorrectionDisabled()
                         #if os(iOS)
                         .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
                         #endif
                 }
             }
@@ -189,10 +245,11 @@ public struct PasswordPromptSheet: View {
 
     private func submitIfValid() {
         guard canSubmit else { return }
-        onSubmit(password, requiresMacAccount ? accountUsername : nil, canRememberPassword && saveToKeychain)
+        let submittedAccount = showsUsernameField && !trimmedAccountUsername.isEmpty ? trimmedAccountUsername : nil
+        onSubmit(password, submittedAccount, canRememberPassword && saveToKeychain)
     }
 
     private var canSubmit: Bool {
-        !password.isEmpty && (!requiresMacAccount || !accountUsername.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        !password.isEmpty && (!requiresNonEmptyUsername || !trimmedAccountUsername.isEmpty)
     }
 }

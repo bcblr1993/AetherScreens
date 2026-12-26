@@ -66,6 +66,7 @@ struct FileDownloadSheet: View {
                                         .foregroundStyle(tokens.inkMutedColor)
                                 }
                                 .menuStyle(.borderlessButton)
+                                .fixedSize()
                                 .accessibilityIdentifier("file-download-recent-menu")
                             }
                         }

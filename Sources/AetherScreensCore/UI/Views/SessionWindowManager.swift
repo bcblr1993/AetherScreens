@@ -80,6 +80,11 @@ public final class SessionWindowManager: NSObject, NSWindowDelegate {
         registry.activate(id)
     }
 
+    public func activateSession(for session: SessionViewModel) {
+        guard let id = controllers.first(where: { registry.session(for: $0.key) === session })?.key else { return }
+        registry.activate(id)
+    }
+
     /// Returns whether `window` is a session or auxiliary display window managed by `SessionWindowManager`.
     public func isManagedWindow(_ window: NSWindow) -> Bool {
         controllers.values.contains { $0.window === window }
@@ -237,10 +242,16 @@ public final class SessionWindowManager: NSObject, NSWindowDelegate {
         registry.activate(id)
     }
 
-    public func windowDidResignKey(_ notification: Notification) {
+    public func windowDidBecomeMain(_ notification: Notification) {
         guard let window = notification.object as? NSWindow,
               let id = controllers.first(where: { $0.value.window === window })?.key else { return }
-        registry.session(for: id)?.setForegroundSession(false)
+        registry.activate(id)
+    }
+
+    public func windowDidResignKey(_ notification: Notification) {
+        // Attached modal sheets (file transfer, display quality, keyboard customization)
+        // resign key status from the parent session NSWindow while keeping the session main.
+        // Switching to another session window deactivates this session via registry.activate(_:).
     }
 
     public func windowWillClose(_ notification: Notification) {

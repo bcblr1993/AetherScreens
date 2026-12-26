@@ -393,37 +393,7 @@ public struct DeviceListView: View {
                                 .padding(.horizontal, 10)
 
                             ForEach(sessionRegistry.sessions) { entry in
-                                Button {
-                                    SessionWindowManager.shared.focus(entry.id)
-                                } label: {
-                                    HStack(spacing: 8) {
-                                        Circle()
-                                            .fill(entry.viewModel.sessionState == .connected ? Color(red: 0.19, green: 0.82, blue: 0.35) : Color.orange)
-                                            .frame(width: 7, height: 7)
-                                        Text(entry.title)
-                                            .font(.system(size: 12.5, weight: .medium))
-                                            .foregroundStyle(tokens.inkPrimaryColor)
-                                            .lineLimit(1)
-                                        Spacer()
-                                        if entry.viewModel.isObserveOnly {
-                                            Image(systemName: "eye")
-                                                .font(.system(size: 11))
-                                                .foregroundStyle(.orange)
-                                        }
-                                    }
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 6)
-                                    .contentShape(Rectangle())
-                                }
-                                .buttonStyle(.plain)
-                                .contextMenu {
-                                    Button(AppLocalization.string("Focus")) {
-                                        SessionWindowManager.shared.focus(entry.id)
-                                    }
-                                    Button(AppLocalization.string("Disconnect"), role: .destructive) {
-                                        SessionWindowManager.shared.close(entry.id)
-                                    }
-                                }
+                                SidebarOpenSessionRow(entry: entry, session: entry.viewModel, tokens: tokens)
                             }
                         }
                     }
@@ -967,21 +937,19 @@ public struct DeviceListView: View {
 
                     Divider()
 
-                    Menu(AppLocalization.string("Sort Order")) {
-                        Picker(AppLocalization.string("Sort Order"), selection: $viewModel.sortOrder) {
-                            ForEach(DeviceListViewModel.SortOrder.allCases) { order in
-                                Text(AppLocalization.string(order.rawValue)).tag(order)
-                            }
+                    Picker(AppLocalization.string("Sort Order"), selection: $viewModel.sortOrder) {
+                        ForEach(DeviceListViewModel.SortOrder.allCases) { order in
+                            Text(AppLocalization.string(order.rawValue)).tag(order)
                         }
                     }
+                    .pickerStyle(.menu)
 
-                    Menu(AppLocalization.string("Smart Filter")) {
-                        Picker(AppLocalization.string("Smart Filter"), selection: $viewModel.smartFilter) {
-                            ForEach(DeviceListViewModel.SmartFilter.allCases) { filter in
-                                Text(AppLocalization.string(filter.rawValue)).tag(filter)
-                            }
+                    Picker(AppLocalization.string("Smart Filter"), selection: $viewModel.smartFilter) {
+                        ForEach(DeviceListViewModel.SmartFilter.allCases) { filter in
+                            Text(AppLocalization.string(filter.rawValue)).tag(filter)
                         }
                     }
+                    .pickerStyle(.menu)
 
                     Divider()
                     libraryUtilityActions
@@ -2007,6 +1975,7 @@ public struct TailscaleSettingsSheet: View {
 private struct SSHKeyLibraryView: View {
     @ObservedObject var viewModel: DeviceListViewModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dismiss) private var dismiss
     @State private var keys: [DeviceListViewModel.ManagedSSHKey] = []
     @State private var errorMessage: String?
     @State private var importing = false
@@ -2190,3 +2159,45 @@ private struct SSHKeyLibraryView: View {
         }
     }
 }
+
+#if os(macOS)
+private struct SidebarOpenSessionRow: View {
+    let entry: SessionRegistry.Entry
+    @ObservedObject var session: SessionViewModel
+    let tokens: AetherThemeTokens
+
+    var body: some View {
+        Button {
+            SessionWindowManager.shared.focus(entry.id)
+        } label: {
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(session.sessionState == .connected ? Color(red: 0.19, green: 0.82, blue: 0.35) : Color.orange)
+                    .frame(width: 7, height: 7)
+                Text(entry.title)
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(tokens.inkPrimaryColor)
+                    .lineLimit(1)
+                Spacer()
+                if session.isObserveOnly {
+                    Image(systemName: "eye")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.orange)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .contextMenu {
+            Button(AppLocalization.string("Focus")) {
+                SessionWindowManager.shared.focus(entry.id)
+            }
+            Button(AppLocalization.string("Disconnect"), role: .destructive) {
+                SessionWindowManager.shared.close(entry.id)
+            }
+        }
+    }
+}
+#endif

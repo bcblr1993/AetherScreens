@@ -102,7 +102,9 @@ private struct SystemSSHKeychainAccess: SSHKeychainAccess {
         query[kSecReturnAttributes as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitAll
         var result: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        let status = NonInteractiveKeychain.perform {
+            SecItemCopyMatching(query as CFDictionary, &result)
+        }
         guard status == errSecSuccess else { return (status, nil) }
         guard let rows = result as? [[String: Any]] else { return (errSecDecode, nil) }
         var accounts: [String] = []
@@ -118,7 +120,9 @@ private struct SystemSSHKeychainAccess: SSHKeychainAccess {
     func add(_ attributes: [String: Any]) -> OSStatus { SecItemAdd(attributes as CFDictionary, nil) }
     func copy(_ query: [String: Any]) -> (OSStatus, Data?) {
         var result: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        let status = NonInteractiveKeychain.perform {
+            SecItemCopyMatching(query as CFDictionary, &result)
+        }
         return (status, result as? Data)
     }
     func delete(_ query: [String: Any]) -> OSStatus { SecItemDelete(query as CFDictionary) }

@@ -49,8 +49,12 @@ public struct RemoteDesktopView: View {
     private var usesFullscreenLayout: Bool { viewModel.isFullscreen && viewModel.sessionState == .connected }
 
     private var canAcceptFileDrop: Bool {
-        viewModel.canStartFileUpload && !showingFileUpload && !showingFileDownload &&
-            !showingLogs && !showingKeyboardCustomization && !showingDisplayQuality
+        let transportReady = viewModel.isRDP
+            ? (viewModel.rdpClient != nil && viewModel.sessionState == .connected)
+            : (viewModel.client.fileCopyTransportGeneration != nil && !viewModel.isPreparingFileUpload && !viewModel.fileUploadCoordinator.isBusy)
+        return !viewModel.isObserveOnly && !appLockService.blocksAccess && transportReady
+            && !showingFileUpload && !showingFileDownload
+            && !showingLogs && !showingKeyboardCustomization && !showingDisplayQuality
     }
 
     /// The top bar stays visible whenever the session needs attention or a control it owns is in use.
@@ -151,6 +155,7 @@ public struct RemoteDesktopView: View {
                             }
                             Spacer()
                         }
+                        .frame(maxWidth: .infinity)
                         .animation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.86), value: topBarAutoHide.isRevealed)
                         if viewModel.isKeyboardVisible && !floatingDock && !carouselDock {
                             // Keep one view identity across rotation so expansion and focus survive.
@@ -313,15 +318,18 @@ public struct RemoteDesktopView: View {
             set: { _ in }
         )) { prompt in
             SessionSSHSheet(viewModel: viewModel, prompt: prompt)
+                .aetherThemeRoot()
         }
         .sheet(isPresented: $viewModel.isPromptingPassword) {
             PasswordPromptSheet(
                 deviceName: viewModel.device.name,
                 host: viewModel.device.host,
-                username: viewModel.client.username,
+                username: viewModel.remoteUsername,
                 errorMessage: viewModel.passwordPromptError,
                 canRememberPassword: viewModel.canRememberPassword,
                 requiresMacAccount: viewModel.requiresMacAccountPrompt,
+                allowsOptionalMacAccount: viewModel.allowsOptionalMacAccountPrompt,
+                isWindowsRDP: viewModel.isRDP,
                 onSubmit: { pwd, account, saveToKeychain in
                     viewModel.submitPassword(pwd, rememberInKeychain: saveToKeychain, accountUsername: account)
                 },
@@ -329,6 +337,7 @@ public struct RemoteDesktopView: View {
                     viewModel.cancelPasswordPrompt()
                 }
             )
+            .aetherThemeRoot()
             #if canImport(UIKit)
             .presentationDetents([.medium, .large])
             .presentationDragIndicator(.visible)
@@ -336,23 +345,29 @@ public struct RemoteDesktopView: View {
         }
         .sheet(isPresented: $showingLogs) {
             DiagnosticLogView()
+                .aetherThemeRoot()
         }
         .sheet(isPresented: $showingKeyboardCustomization) {
             KeyboardToolbarSettingsView(configuration: $viewModel.keyboardConfiguration)
+                .aetherThemeRoot()
         }
         .sheet(isPresented: $showingDisplayQuality) {
             DisplayQualitySettingsView(viewModel: viewModel)
+                .aetherThemeRoot()
         }
         .sheet(isPresented: $showingFileUpload, onDismiss: { droppedUploadURLs = [] }) {
             FileUploadSheet(viewModel: viewModel, initialURLs: droppedUploadURLs)
+                .aetherThemeRoot()
         }
         .sheet(isPresented: $showingFileDownload) {
             FileDownloadSheet(viewModel: viewModel)
+                .aetherThemeRoot()
         }
         .sheet(isPresented: $showingQuickSnippets) {
             QuickSnippetsSheet { snippet in
                 viewModel.executeQuickSnippet(snippet)
             }
+            .aetherThemeRoot()
         }
     }
 
@@ -532,6 +547,9 @@ public struct RemoteDesktopView: View {
             isUploadDropTargeted = false
             let validURLs = urls.filter { $0.isFileURL }
             guard !validURLs.isEmpty else { return false }
+            #if os(macOS)
+            SessionWindowManager.shared.activateSession(for: viewModel)
+            #endif
 
             if viewModel.isRDP {
                 viewModel.transferDroppedFilesToRDP(urls: validURLs, at: location, in: geometry.size)
@@ -747,9 +765,12 @@ public struct RemoteDesktopView: View {
                 .font(.headline)
                 .foregroundStyle(.white)
 
-            Text(viewModel.device.displayHost)
-                .font(.caption.monospaced())
-                .foregroundColor(.white.opacity(0.5))
+            if viewModel.device.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                .caseInsensitiveCompare(viewModel.device.displayHost) != .orderedSame {
+                Text(viewModel.device.displayHost)
+                    .font(.caption.monospaced())
+                    .foregroundColor(.white.opacity(0.5))
+            }
 
             if case .failed(let err) = viewModel.sessionState {
                 Text(AppLocalization.message(err))

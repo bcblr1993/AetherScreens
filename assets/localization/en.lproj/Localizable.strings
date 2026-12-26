@@ -966,3 +966,11 @@
 "Address copied" = "Address copied";
 "%d duplicate computers found in your library" = "%d duplicate computers found in your library";
 "Merge Duplicates" = "Merge Duplicates";
+"Enter an IP or hostname to connect immediately; advanced tunnel and display options are tucked below." = "Enter an IP or hostname to connect immediately; advanced tunnel and display options are tucked below.";
+"Enter Windows account credentials for %@" = "Enter Windows account credentials for %@";
+"Leave blank for VNC password" = "Leave blank for VNC password";
+"Windows RDP requires a valid username and account credential." = "Windows RDP requires a valid username and account credential.";
+"Local Network access is turned off for AetherScreens. Enable it in System Settings > Privacy & Security > Local Network." = "Local Network access is turned off for AetherScreens. Enable it in System Settings > Privacy & Security > Local Network.";
+"Switch to Observe Only Mode" = "Switch to Observe Only Mode";
+"Switch to Control Mode" = "Switch to Control Mode";
+"Back" = "Back";

@@ -222,15 +222,7 @@ private struct MenuBarQuickConnectView: View {
             if !sessionRegistry.sessions.isEmpty {
                 Section(AppLocalization.string("Open Sessions")) {
                     ForEach(sessionRegistry.sessions) { entry in
-                        Button {
-                            NSApplication.shared.activate(ignoringOtherApps: true)
-                            SessionWindowManager.shared.focus(entry.id)
-                        } label: {
-                            Label(
-                                entry.viewModel.isObserveOnly ? "\(entry.title) · \(AppLocalization.string("Observe"))" : entry.title,
-                                systemImage: entry.viewModel.isObserveOnly ? "eye" : "display"
-                            )
-                        }
+                        MenuBarOpenSessionRow(entry: entry, session: entry.viewModel)
                     }
                 }
                 Divider()
@@ -272,6 +264,24 @@ private struct MenuBarQuickConnectView: View {
         .keyboardShortcut("0", modifiers: [.command])
         .onReceive(NotificationCenter.default.publisher(for: DeviceStore.didChangeNotification, object: DeviceStore.shared)) { _ in
             storeRevision &+= 1
+        }
+    }
+}
+
+@MainActor
+private struct MenuBarOpenSessionRow: View {
+    let entry: SessionRegistry.Entry
+    @ObservedObject var session: SessionViewModel
+
+    var body: some View {
+        Button {
+            NSApplication.shared.activate(ignoringOtherApps: true)
+            SessionWindowManager.shared.focus(entry.id)
+        } label: {
+            Label(
+                session.isObserveOnly ? "\(entry.title) · \(AppLocalization.string("Observe"))" : entry.title,
+                systemImage: session.isObserveOnly ? "eye" : "display"
+            )
         }
     }
 }

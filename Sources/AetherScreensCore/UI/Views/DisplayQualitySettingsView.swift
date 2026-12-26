@@ -11,43 +11,43 @@ struct DisplayQualitySettingsView: View {
     }
 
     var body: some View {
-        NavigationStack {
-            VStack(spacing: 0) {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 16) {
-                        headerView
+        VStack(spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    headerView
 
-                        if viewModel.isRDP {
-                            rdpDisplaySettingsSection
-                        } else {
-                            vncDisplaySettingsSection
-                        }
+                    if viewModel.isRDP {
+                        rdpDisplaySettingsSection
+                    } else {
+                        vncDisplaySettingsSection
                     }
-                    .padding(22)
                 }
-                .background(tokens.stageColor)
-
-                HStack {
-                    Spacer()
-                    Button(AppLocalization.string("Done")) {
-                        dismiss()
-                    }
-                    .keyboardShortcut(.defaultAction)
-                    .buttonStyle(AetherPrimaryCapsuleButtonStyle(tokens: tokens))
-                }
-                .padding(.horizontal, 22)
-                .padding(.vertical, 12)
-                .background(tokens.panelColor)
-                .overlay(alignment: .top) {
-                    Rectangle().fill(tokens.panelBorderColor).frame(height: 0.75)
-                }
+                .padding(22)
             }
-            .frame(minWidth: 440, idealWidth: 460, maxWidth: 500)
-            .navigationTitle(AppLocalization.string("Display Quality"))
-            #if canImport(UIKit)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
+            .scrollBounceBehavior(.basedOnSize)
+            .background(tokens.stageColor)
+
+            HStack {
+                Spacer()
+                Button(AppLocalization.string("Done")) {
+                    dismiss()
+                }
+                .keyboardShortcut(.defaultAction)
+                .buttonStyle(AetherPrimaryCapsuleButtonStyle(tokens: tokens))
+            }
+            .padding(.horizontal, 22)
+            .padding(.vertical, 12)
+            .background(tokens.panelColor)
+            .overlay(alignment: .top) {
+                Rectangle().fill(tokens.panelBorderColor).frame(height: 0.75)
+            }
         }
+        .background(tokens.stageColor)
+        #if os(macOS)
+        .frame(width: 468, height: viewModel.isRDP ? 404 : 332)
+        #else
+        .frame(minWidth: 440, idealWidth: 460, maxWidth: 500)
+        #endif
     }
 
     private var headerView: some View {
@@ -71,6 +71,19 @@ struct DisplayQualitySettingsView: View {
                     .font(.system(size: 12))
                     .foregroundStyle(tokens.inkMutedColor)
             }
+            Spacer()
+            Button {
+                dismiss()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(tokens.inkMutedColor)
+                    .frame(width: 26, height: 26)
+                    .background(tokens.panelColor, in: Circle())
+                    .overlay(Circle().strokeBorder(tokens.panelBorderColor, lineWidth: 0.8))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(AppLocalization.string("Close"))
         }
         .padding(.vertical, 2)
     }
@@ -197,14 +210,16 @@ struct DisplayQualitySettingsView: View {
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(tokens.inkPrimaryColor)
                     Spacer()
-                    Picker("", selection: Binding(
+                    Picker(AppLocalization.string("Colors"), selection: Binding(
                         get: { viewModel.displayColorDepth },
                         set: { viewModel.selectDisplayColorDepth($0) }
                     )) {
                         Text(AppLocalization.string("Full Color (32-bit)")).tag(RFBColorDepth.fullColor)
                         Text(AppLocalization.string("Reduced Colors (16-bit)")).tag(RFBColorDepth.rgb565)
                     }
+                    .labelsHidden()
                     .pickerStyle(.menu)
+                    .frame(maxWidth: 210)
                     .accessibilityIdentifier("display-color-depth")
                     .disabled(!viewModel.isForegroundSession)
                 }

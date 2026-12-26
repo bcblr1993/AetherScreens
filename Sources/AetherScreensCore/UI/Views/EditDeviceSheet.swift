@@ -76,7 +76,7 @@ public struct EditDeviceSheet: View {
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(tokens.inkPrimaryColor)
                         .lineLimit(1)
-                    Text("\(host):\(portString)")
+                    Text(verbatim: "\(host):\(portString)")
                         .font(.system(size: 11.5, design: .monospaced))
                         .monospacedDigit()
                         .foregroundStyle(tokens.inkMutedColor)
@@ -138,7 +138,7 @@ public struct EditDeviceSheet: View {
                             tokens: tokens,
                             isEmphasized: true
                         ) {
-                            TextField("10.8.5.251", text: $host)
+                            TextField("192.0.2.10", text: $host)
                                 .focused($hostFocused)
                                 .font(.system(size: 13, design: .monospaced))
                                 .monospacedDigit()
@@ -325,7 +325,7 @@ public struct EditDeviceSheet: View {
         }
         .background(tokens.stageColor)
         #if os(macOS)
-        .frame(width: 488, height: showAdvancedOptions ? 650 : 476)
+        .frame(width: 500, height: 536)
         #endif
         .onAppear(perform: loadDeviceState)
     }

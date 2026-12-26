@@ -66,8 +66,9 @@ struct DeviceInspectorPreviewHeader: View {
                     .font(.system(size: 16, weight: .semibold))
                     .lineLimit(1)
 
-                Text(host.isEmpty ? "—" : "\(host):\(port)")
+                Text(verbatim: host.isEmpty ? "—" : "\(host):\(port)")
                     .font(.system(size: 12, design: .monospaced))
+                    .monospacedDigit()
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
 

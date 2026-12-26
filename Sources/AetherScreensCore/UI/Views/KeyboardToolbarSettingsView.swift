@@ -23,8 +23,43 @@ public struct KeyboardToolbarSettingsView: View {
         return [.top, .bottom]
     }
 
+    private var reorderButtonSize: CGFloat {
+        #if canImport(UIKit)
+        return 44
+        #else
+        return 28
+        #endif
+    }
+
     public var body: some View {
-        NavigationStack {
+        VStack(spacing: 0) {
+            #if os(macOS)
+            HStack(spacing: 12) {
+                Text(AppLocalization.string("Keyboard Toolbar"))
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(tokens.inkPrimaryColor)
+                Spacer()
+                Button {
+                    dismiss()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(tokens.inkMutedColor)
+                        .frame(width: 26, height: 26)
+                        .background(tokens.stageColor, in: Circle())
+                        .overlay(Circle().strokeBorder(tokens.panelBorderColor, lineWidth: 0.8))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(AppLocalization.string("Close"))
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 14)
+            .background(tokens.panelColor)
+            .overlay(alignment: .bottom) {
+                Rectangle().fill(tokens.panelBorderColor).frame(height: 0.8)
+            }
+            #endif
+
             Form {
                 Section {
                     Picker(AppLocalization.string("Button Size"), selection: $configuration.size) {
@@ -51,11 +86,12 @@ public struct KeyboardToolbarSettingsView: View {
                         HStack(spacing: 8) {
                             Toggle(AppLocalization.string(item.action.rawValue), isOn: $item.isVisible)
                                 .accessibilityIdentifier("keyboard-visible-\(item.action.rawValue)")
+                            Spacer()
                             Button {
                                 configuration.move(item.id, by: -1)
                             } label: {
                                 Image(systemName: "arrow.up")
-                                    .frame(width: 44, height: 44).contentShape(Rectangle())
+                                    .frame(width: reorderButtonSize, height: reorderButtonSize).contentShape(Rectangle())
                             }
                             .accessibilityLabel(AppLocalization.string("Move Up"))
                             .disabled(configuration.items.first?.id == item.id)
@@ -63,7 +99,7 @@ public struct KeyboardToolbarSettingsView: View {
                                 configuration.move(item.id, by: 1)
                             } label: {
                                 Image(systemName: "arrow.down")
-                                    .frame(width: 44, height: 44).contentShape(Rectangle())
+                                    .frame(width: reorderButtonSize, height: reorderButtonSize).contentShape(Rectangle())
                             }
                             .accessibilityLabel(AppLocalization.string("Move Down"))
                             .disabled(configuration.items.last?.id == item.id)
@@ -72,7 +108,7 @@ public struct KeyboardToolbarSettingsView: View {
                                     configuration.items.removeAll { $0.id == item.id }
                                 } label: {
                                     Image(systemName: "minus.circle")
-                                        .frame(width: 44, height: 44).contentShape(Rectangle())
+                                        .frame(width: reorderButtonSize, height: reorderButtonSize).contentShape(Rectangle())
                                 }
                                 .accessibilityLabel(AppLocalization.string("Remove Spacer"))
                             }
@@ -84,25 +120,41 @@ public struct KeyboardToolbarSettingsView: View {
                         configuration.items.append(.init(action: .spacer))
                     }
                 }
+                #if canImport(UIKit)
                 Section {
                     Button(AppLocalization.string("Reset Toolbar")) { configuration = KeyboardToolbarConfiguration() }
                 }
+                #endif
             }
-            .navigationTitle(AppLocalization.string("Keyboard Toolbar"))
-            #if canImport(UIKit)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(AppLocalization.string("Done")) { dismiss() }
-                        .buttonStyle(AetherPrimaryCapsuleButtonStyle(tokens: tokens))
-                }
-            }
+            .scrollContentBackground(.hidden)
+            .background(tokens.stageColor)
             #if os(macOS)
             .formStyle(.grouped)
-            .frame(width: 500, height: 600)
             #endif
+
+            HStack(spacing: 10) {
+                #if os(macOS)
+                Button(AppLocalization.string("Reset Toolbar")) {
+                    configuration = KeyboardToolbarConfiguration()
+                }
+                .buttonStyle(AetherSecondaryCapsuleButtonStyle(tokens: tokens))
+                #endif
+                Spacer()
+                Button(AppLocalization.string("Done")) { dismiss() }
+                    .buttonStyle(AetherPrimaryCapsuleButtonStyle(tokens: tokens))
+                    .keyboardShortcut(.defaultAction)
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 13)
+            .background(tokens.panelColor)
+            .overlay(alignment: .top) {
+                Rectangle().fill(tokens.panelBorderColor).frame(height: 0.8)
+            }
         }
+        .background(tokens.stageColor)
         .environment(\.locale, languageSettings.locale)
+        #if os(macOS)
+        .frame(width: 500, height: 560)
+        #endif
     }
 }

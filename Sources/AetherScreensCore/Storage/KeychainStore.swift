@@ -1,5 +1,46 @@
 import Foundation
 import Security
+#if os(macOS)
+import Darwin
+#endif
+
+/// Prevents legacy macOS file-based Keychain ACL mismatches from blocking `@MainActor`
+/// indefinitely inside `SecKeychainItemCopyContent` / `SecurityServer`.
+enum NonInteractiveKeychain {
+    #if os(macOS)
+    private static let lock = NSLock()
+    private typealias GetAllowedFn = @convention(c) (UnsafeMutablePointer<DarwinBoolean>?) -> OSStatus
+    private typealias SetAllowedFn = @convention(c) (DarwinBoolean) -> OSStatus
+    private static let getAllowed: GetAllowedFn? = {
+        guard let sym = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "SecKeychainGetUserInteractionAllowed") else {
+            return nil
+        }
+        return unsafeBitCast(sym, to: GetAllowedFn.self)
+    }()
+    private static let setAllowed: SetAllowedFn? = {
+        guard let sym = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "SecKeychainSetUserInteractionAllowed") else {
+            return nil
+        }
+        return unsafeBitCast(sym, to: SetAllowedFn.self)
+    }()
+    #endif
+
+    static func perform<T>(_ body: () -> T) -> T {
+        #if os(macOS)
+        lock.lock()
+        var previous: DarwinBoolean = true
+        let hadPrevious = getAllowed?(&previous) == errSecSuccess
+        _ = setAllowed?(false)
+        defer {
+            _ = setAllowed?(hadPrevious ? previous : true)
+            lock.unlock()
+        }
+        return body()
+        #else
+        return body()
+        #endif
+    }
+}
 
 /// Secure storage helper using system Keychain for passwords, with memory cache fallback.
 public final class KeychainStore: @unchecked Sendable {
@@ -103,7 +144,9 @@ public final class KeychainStore: @unchecked Sendable {
         ]
 
         var item: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        let status = NonInteractiveKeychain.perform {
+            SecItemCopyMatching(query as CFDictionary, &item)
+        }
         guard status == errSecSuccess else { return nil }
         return item as? Data
     }

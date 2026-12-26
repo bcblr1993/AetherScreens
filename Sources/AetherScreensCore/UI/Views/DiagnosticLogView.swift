@@ -33,160 +33,183 @@ public struct DiagnosticLogView: View {
     public var body: some View {
         let entries = filteredEntries
         let categories = logger.availableCategories
-        NavigationStack {
-            VStack(spacing: 0) {
-                // Filter and Search Bar
-                HStack(spacing: 10) {
-                    HStack(spacing: 6) {
-                        Image(systemName: "magnifyingglass")
-                            .font(.system(size: 12))
-                            .foregroundStyle(tokens.inkMutedColor)
-                        TextField(AppLocalization.string("Filter logs..."), text: $filterText)
-                            .textFieldStyle(.plain)
-                            .font(.system(size: 12.5))
-                            .foregroundStyle(tokens.inkPrimaryColor)
-                        if !filterText.isEmpty {
-                            Button {
-                                filterText = ""
-                            } label: {
-                                Image(systemName: "xmark.circle.fill")
-                                    .foregroundStyle(tokens.inkMutedColor)
-                                    .frame(minWidth: 24, minHeight: 24)
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel(AppLocalization.string("Clear filter"))
-                        }
-                    }
-                    .padding(.horizontal, 10)
-                    .frame(height: 30)
-                    .background(tokens.stageColor, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .strokeBorder(tokens.panelBorderColor, lineWidth: 0.85)
-                    )
-
-                    if !categories.isEmpty {
-                        Picker(AppLocalization.string("Category"), selection: $selectedCategory) {
-                            Text(AppLocalization.string("All Categories")).tag(String?.none)
-                            ForEach(categories, id: \.self) { category in
-                                Text(category).tag(String?.some(category))
-                            }
-                        }
-                        .pickerStyle(.menu)
-                        .frame(width: 140)
-                    }
-
-                    Picker(AppLocalization.string("Level"), selection: $selectedLevel) {
-                        Text(AppLocalization.string("All Levels")).tag(AppLogger.LogLevel?.none)
-                        ForEach(AppLogger.LogLevel.allCases, id: \.self) { level in
-                            Text(AppLocalization.string(level.rawValue)).tag(AppLogger.LogLevel?.some(level))
-                        }
-                    }
-                    .pickerStyle(.menu)
-                    .frame(width: 120)
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 10)
-                .background(tokens.panelColor)
-                .overlay(alignment: .bottom) {
-                    Rectangle().fill(tokens.panelBorderColor).frame(height: 0.75)
-                }
-
-                // Log Output Terminal Window
-                ScrollViewReader { proxy in
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 4) {
-                            if entries.isEmpty {
-                                Text(AppLocalization.string("No log entries match the current filter."))
-                                    .font(.system(size: 12, design: .monospaced))
-                                    .foregroundStyle(.white.opacity(0.60))
-                                    .padding(20)
-                            } else {
-                                ForEach(entries) { entry in
-                                    HStack(alignment: .top, spacing: 8) {
-                                        Text(entry.formattedTime)
-                                            .font(.system(size: 11, design: .monospaced))
-                                            .monospacedDigit()
-                                            .foregroundStyle(.white.opacity(0.50))
-
-                                        Text("[\(entry.category)]")
-                                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                                            .foregroundStyle(tokens.ctaColor)
-
-                                        Text(entry.message)
-                                            .font(.system(size: 11, design: .monospaced))
-                                            .foregroundStyle(colorForLevel(entry.level))
-                                            .textSelection(.enabled)
-                                    }
-                                    .id(entry.id)
-                                    .padding(.horizontal, 14)
-                                    .padding(.vertical, 2)
-                                }
-                            }
-                        }
-                        .padding(.vertical, 8)
-                    }
-                    .background(Color(red: 0.055, green: 0.06, blue: 0.075))
-                    .onChange(of: logger.entries.count) { _, _ in
-                        if let lastId = entries.last?.id {
-                            proxy.scrollTo(lastId, anchor: .bottom)
-                        }
-                    }
-                }
-
-                // Bottom Action Toolbar
-                HStack(spacing: 10) {
-                    Text(AppLocalization.format("%d events", entries.count))
-                        .font(.system(size: 12).monospacedDigit())
+        VStack(spacing: 0) {
+            // Modal Header
+            HStack(spacing: 12) {
+                Text(AppLocalization.string("Diagnostic Logs"))
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(tokens.inkPrimaryColor)
+                Spacer()
+                Button {
+                    dismiss()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(tokens.inkMutedColor)
-
-                    Spacer()
-
-                    if copiedNotice {
-                        Text(AppLocalization.string("Copied to Clipboard!"))
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(Color(red: 0.19, green: 0.82, blue: 0.35))
-                            .transition(.opacity)
-                    }
-
-                    Button {
-                        copyLogsToClipboard()
-                    } label: {
-                        Label(AppLocalization.string("Copy Logs"), systemImage: "doc.on.doc")
-                    }
-                    .buttonStyle(AetherSecondaryCapsuleButtonStyle(tokens: tokens))
-
-                    Button(role: .destructive) {
-                        logger.clear()
-                    } label: {
-                        Label(AppLocalization.string("Clear"), systemImage: "trash")
-                    }
-                    .buttonStyle(AetherSecondaryCapsuleButtonStyle(tokens: tokens))
+                        .frame(width: 26, height: 26)
+                        .background(tokens.stageColor, in: Circle())
+                        .overlay(Circle().strokeBorder(tokens.panelBorderColor, lineWidth: 0.8))
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 10)
-                .background(tokens.panelColor)
-                .overlay(alignment: .top) {
-                    Rectangle().fill(tokens.panelBorderColor).frame(height: 0.75)
+                .buttonStyle(.plain)
+                .accessibilityLabel(AppLocalization.string("Close"))
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .background(tokens.panelColor)
+            .overlay(alignment: .bottom) {
+                Rectangle().fill(tokens.panelBorderColor).frame(height: 0.75)
+            }
+
+            // Filter and Search Bar
+            HStack(spacing: 10) {
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 12))
+                        .foregroundStyle(tokens.inkMutedColor)
+                    TextField(AppLocalization.string("Filter logs..."), text: $filterText)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(tokens.inkPrimaryColor)
+                    if !filterText.isEmpty {
+                        Button {
+                            filterText = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .foregroundStyle(tokens.inkMutedColor)
+                                .frame(minWidth: 24, minHeight: 24)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(AppLocalization.string("Clear filter"))
+                    }
+                }
+                .padding(.horizontal, 10)
+                .frame(height: 30)
+                .background(tokens.stageColor, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(tokens.panelBorderColor, lineWidth: 0.85)
+                )
+
+                if !categories.isEmpty {
+                    Picker(AppLocalization.string("Category"), selection: $selectedCategory) {
+                        Text(AppLocalization.string("All Categories")).tag(String?.none)
+                        ForEach(categories, id: \.self) { category in
+                            Text(category).tag(String?.some(category))
+                        }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.menu)
+                    .frame(width: 126)
+                }
+
+                Picker(AppLocalization.string("Level"), selection: $selectedLevel) {
+                    Text(AppLocalization.string("All Levels")).tag(AppLogger.LogLevel?.none)
+                    ForEach(AppLogger.LogLevel.allCases, id: \.self) { level in
+                        Text(AppLocalization.string(level.rawValue)).tag(AppLogger.LogLevel?.some(level))
+                    }
+                }
+                .labelsHidden()
+                .pickerStyle(.menu)
+                .frame(width: 112)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .background(tokens.panelColor)
+            .overlay(alignment: .bottom) {
+                Rectangle().fill(tokens.panelBorderColor).frame(height: 0.75)
+            }
+
+            // Log Output Terminal Window
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 4) {
+                        if entries.isEmpty {
+                            Text(AppLocalization.string("No log entries match the current filter."))
+                                .font(.system(size: 12, design: .monospaced))
+                                .foregroundStyle(.white.opacity(0.60))
+                                .padding(20)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        } else {
+                            ForEach(entries) { entry in
+                                HStack(alignment: .top, spacing: 8) {
+                                    Text(entry.formattedTime)
+                                        .font(.system(size: 11, design: .monospaced))
+                                        .monospacedDigit()
+                                        .foregroundStyle(.white.opacity(0.55))
+
+                                    Text("[\(entry.category)]")
+                                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                                        .foregroundStyle(Color(red: 0.42, green: 0.76, blue: 1.0))
+
+                                    Text(entry.message)
+                                        .font(.system(size: 11, design: .monospaced))
+                                        .foregroundStyle(colorForLevel(entry.level))
+                                        .textSelection(.enabled)
+                                }
+                                .id(entry.id)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 2)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                        }
+                    }
+                    .padding(.vertical, 8)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Color(red: 0.055, green: 0.06, blue: 0.075))
+                .onChange(of: logger.entries.count) { _, _ in
+                    if let lastId = entries.last?.id {
+                        proxy.scrollTo(lastId, anchor: .bottom)
+                    }
                 }
             }
-            .background(tokens.stageColor)
-            .navigationTitle(AppLocalization.string("Diagnostic Logs"))
-            #if canImport(UIKit)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(AppLocalization.string("Close")) {
-                        dismiss()
-                    }
-                    .buttonStyle(AetherPrimaryCapsuleButtonStyle(tokens: tokens))
+
+            // Unified Bottom Action Toolbar
+            HStack(spacing: 10) {
+                Text(AppLocalization.format("%d events", entries.count))
+                    .font(.system(size: 12).monospacedDigit())
+                    .foregroundStyle(tokens.inkMutedColor)
+
+                Spacer()
+
+                if copiedNotice {
+                    Text(AppLocalization.string("Copied to Clipboard!"))
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Color(red: 0.19, green: 0.82, blue: 0.35))
+                        .transition(.opacity)
                 }
+
+                Button {
+                    copyLogsToClipboard()
+                } label: {
+                    Label(AppLocalization.string("Copy Logs"), systemImage: "doc.on.doc")
+                }
+                .buttonStyle(AetherSecondaryCapsuleButtonStyle(tokens: tokens))
+
+                Button(role: .destructive) {
+                    logger.clear()
+                } label: {
+                    Label(AppLocalization.string("Clear"), systemImage: "trash")
+                }
+                .buttonStyle(AetherSecondaryCapsuleButtonStyle(tokens: tokens))
+
+                Button(AppLocalization.string("Close")) {
+                    dismiss()
+                }
+                .buttonStyle(AetherPrimaryCapsuleButtonStyle(tokens: tokens))
+                .keyboardShortcut(.cancelAction)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .background(tokens.panelColor)
+            .overlay(alignment: .top) {
+                Rectangle().fill(tokens.panelBorderColor).frame(height: 0.75)
             }
         }
+        .background(tokens.stageColor)
         .environment(\.locale, languageSettings.locale)
         #if os(macOS)
-        .frame(minWidth: 640, minHeight: 460)
+        .frame(width: 660, height: 480)
         #endif
     }
 

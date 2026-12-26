@@ -190,9 +190,14 @@ public struct MacKeyboardToolbar: View {
                     if usesSideDock { Image(systemName: "command") }
                     else { Label(AppLocalization.string("Actions"), systemImage: "command") }
                 }
+                    .font(.system(size: 12, weight: .semibold))
                     .padding(.horizontal, 10).frame(minHeight: buttonHeight)
-                    .background(Color.accentColor.opacity(0.15), in: RoundedRectangle(cornerRadius: 8))
+                    .background(Color.accentColor.opacity(0.15), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             }
+            #if os(macOS)
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            #endif
             .accessibilityLabel(AppLocalization.string("Actions"))
         case .command: ModifierKeyButton(symbol: "⌘", label: "Cmd", state: viewModel.cmdState, compact: usesSideDock) { viewModel.cycleCmd() }
         case .option: ModifierKeyButton(symbol: "⌥", label: "Opt", state: viewModel.optState, compact: usesSideDock) { viewModel.cycleOption() }
