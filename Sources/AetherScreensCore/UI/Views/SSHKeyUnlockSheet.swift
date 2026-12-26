@@ -13,6 +13,8 @@ struct EncryptedSSHKeyImport: Identifiable {
 }
 
 struct SSHKeyUnlockSheet: View {
+    @Environment(\.aetherTheme) private var themeSnapshot
+    @Environment(\.colorScheme) private var colorScheme
     let request: EncryptedSSHKeyImport
     let imported: (Data) throws -> Void
     @Environment(\.dismiss) private var dismiss
@@ -21,39 +23,104 @@ struct SSHKeyUnlockSheet: View {
     @State private var task: Task<Void, Never>?
     @State private var busy = false
     @State private var active = true
+    @FocusState private var isPassphraseFocused: Bool
+
+    private var tokens: AetherThemeTokens {
+        themeSnapshot.tokens(for: colorScheme)
+    }
 
     var body: some View {
-        NavigationStack {
-            Form {
-                Section {
-                    SecureField(AppLocalization.string("Private Key Passphrase"), text: $passphrase)
+        VStack(spacing: 18) {
+            VStack(spacing: 8) {
+                ZStack {
+                    Circle()
+                        .fill(tokens.ctaColor.opacity(0.14))
+                        .frame(width: 50, height: 50)
+                    Image(systemName: "key.fill")
+                        .font(.system(size: 22, weight: .semibold))
+                        .foregroundStyle(tokens.ctaColor)
+                }
+
+                Text(AppLocalization.string("Unlock Private Key"))
+                    .font(.system(size: 17, weight: .bold))
+                    .foregroundStyle(tokens.inkPrimaryColor)
+
+                Text(AppLocalization.string("The passphrase is used only to unlock this import. The unlocked key stays in Keychain or this session."))
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(tokens.inkMutedColor)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.top, 2)
+
+            if let errorMessage {
+                HStack(spacing: 6) {
+                    Image(systemName: "exclamationmark.circle.fill")
+                        .foregroundStyle(Color.red)
+                    Text(AppLocalization.message(errorMessage))
+                        .font(.system(size: 12))
+                        .foregroundStyle(Color.red)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.red.opacity(0.10), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
+
+            VStack(alignment: .leading, spacing: 10) {
+                AetherFieldContainer(
+                    label: AppLocalization.string("Private Key Passphrase"),
+                    tokens: tokens,
+                    isEmphasized: isPassphraseFocused
+                ) {
+                    SecureField("••••••••", text: $passphrase)
+                        .focused($isPassphraseFocused)
+                        .accessibilityLabel(AppLocalization.string("Private Key Passphrase"))
                         .accessibilityIdentifier("ssh-key-passphrase")
                         .disabled(busy)
                         .onSubmit { unlock() }
-                    Text(AppLocalization.string("The passphrase is used only to unlock this import. The unlocked key stays in Keychain or this session."))
-                        .font(.caption).foregroundStyle(.secondary)
-                    if let errorMessage { Text(errorMessage).foregroundStyle(.red) }
-                    if busy { ProgressView(AppLocalization.string("Unlocking Private Key")) }
+                }
+
+                if busy {
+                    HStack(spacing: 8) {
+                        ProgressView()
+                            .controlSize(.small)
+                        Text(AppLocalization.string("Unlocking Private Key"))
+                            .font(.system(size: 12))
+                            .foregroundStyle(tokens.inkMutedColor)
+                    }
                 }
             }
-            .navigationTitle(AppLocalization.string("Unlock Private Key"))
-            #if canImport(UIKit)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(AppLocalization.string("Cancel")) { cancel(); dismiss() }
-                        .accessibilityIdentifier("ssh-key-unlock-cancel")
+
+            HStack(spacing: 10) {
+                Button(AppLocalization.string("Cancel"), role: .cancel) {
+                    cancel()
+                    dismiss()
                 }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(AppLocalization.string("Unlock")) { unlock() }
-                        .disabled(busy).accessibilityIdentifier("ssh-key-unlock")
+                .buttonStyle(AetherSecondaryCapsuleButtonStyle(tokens: tokens))
+                .keyboardShortcut(.cancelAction)
+                .accessibilityIdentifier("ssh-key-unlock-cancel")
+
+                Spacer()
+
+                Button(AppLocalization.string("Unlock")) {
+                    unlock()
                 }
+                .buttonStyle(AetherPrimaryCapsuleButtonStyle(tokens: tokens))
+                .disabled(busy)
+                .keyboardShortcut(.defaultAction)
+                .accessibilityIdentifier("ssh-key-unlock")
             }
+            .padding(.top, 4)
         }
+        .padding(24)
         #if os(macOS)
-        .frame(width: 480, height: 280)
+        .frame(width: 440)
+        #else
+        .frame(maxWidth: 440)
         #endif
+        .background(tokens.stageColor)
+        .onAppear { isPassphraseFocused = true }
         .onDisappear { cancel() }
     }
 

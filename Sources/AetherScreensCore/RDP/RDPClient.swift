@@ -74,8 +74,11 @@ public final class RDPClient: @unchecked Sendable {
     private var activeCancellation: RDPConnectionCancellation?
     private var inputSession: RDPInputSession?
     private var clipboardSession: RDPClipboardSession?
+    private var pendingCutText: String?
+    private var pendingPublishedFiles: [RDPClipboardLocalFile]?
     private var displayControlSession: RDPDisplayControlSession?
     private var pendingDisplayResolution: (width: Int, height: Int)?
+    public private(set) var lastRequestedMonitorLayout: (width: Int, height: Int)?
     private let fileDownloader = RDPClipboardFileDownloader()
     private var pendingFormatListAck: (@Sendable () -> Void)?
     public private(set) var lastPointerPosition: (UInt16, UInt16)?
@@ -85,7 +88,7 @@ public final class RDPClient: @unchecked Sendable {
     private let inputLock = NSLock()
     private var inputEnabled = true
     private var pointerInputEnabled = true
-    private let imageContext = CIContext(options: [.useSoftwareRenderer: false])
+    private lazy var imageContext = CIContext(options: [.useSoftwareRenderer: false])
 
     public init(
         host: String,
@@ -190,6 +193,9 @@ public final class RDPClient: @unchecked Sendable {
         let generation = connectionGeneration
         self.activeCancellation = cancellation
         self.pendingTransportRTTMs = nil
+        self.pendingCutText = nil
+        self.pendingPublishedFiles = nil
+        self.lastRequestedMonitorLayout = nil
         inputLock.unlock()
         let isAudioEnabled = self.audioEnabled
         let isShareReadOnly = self.sharedDirectoryReadOnly
@@ -281,6 +287,10 @@ public final class RDPClient: @unchecked Sendable {
                     guard let self else { return }
                     self.inputLock.lock()
                     self.clipboardSession = session
+                    let queuedFiles = self.pendingPublishedFiles
+                    let queuedText = self.pendingCutText
+                    self.pendingPublishedFiles = nil
+                    self.pendingCutText = nil
                     session.onFormatListResponse = { [weak self] ok in
                         self?.handleFormatListResponse(ok: ok)
                     }
@@ -288,6 +298,11 @@ public final class RDPClient: @unchecked Sendable {
                         self?.onFileUploadProgress?(fileName, offset, total)
                     }
                     self.inputLock.unlock()
+                    if let queuedFiles {
+                        session.publishLocalFiles(queuedFiles)
+                    } else if let queuedText {
+                        session.publishLocalUnicodeText(queuedText)
+                    }
                 },
                 onClipboardText: { [weak self] text in
                     guard let self else { return }
@@ -366,9 +381,12 @@ public final class RDPClient: @unchecked Sendable {
         activeCancellation = nil
         inputSession = nil
         clipboardSession = nil
+        pendingCutText = nil
+        pendingPublishedFiles = nil
         pendingFormatListAck = nil
         displayControlSession = nil
         pendingDisplayResolution = nil
+        lastRequestedMonitorLayout = nil
         pendingTransportRTTMs = nil
         lastPublishedFiles.removeAll(keepingCapacity: false)
         keyTranslator = RDPKeyTranslator()
@@ -384,9 +402,12 @@ public final class RDPClient: @unchecked Sendable {
         activeCancellation = nil
         inputSession = nil
         clipboardSession = nil
+        pendingCutText = nil
+        pendingPublishedFiles = nil
         pendingFormatListAck = nil
         displayControlSession = nil
         pendingDisplayResolution = nil
+        lastRequestedMonitorLayout = nil
         pendingTransportRTTMs = nil
         lastPublishedFiles.removeAll(keepingCapacity: false)
         keyTranslator = RDPKeyTranslator()
@@ -410,34 +431,58 @@ public final class RDPClient: @unchecked Sendable {
         inputLock.lock()
         let dc = displayControlSession
         if dc == nil {
-            pendingDisplayResolution = size
-        } else {
-            pendingDisplayResolution = nil
+            let baseline = lastRequestedMonitorLayout ?? (width: framebuffer.width, height: framebuffer.height)
+            if baseline.width == size.width && baseline.height == size.height {
+                pendingDisplayResolution = nil
+            } else {
+                pendingDisplayResolution = size
+            }
+            inputLock.unlock()
+            return
         }
+        pendingDisplayResolution = nil
         inputLock.unlock()
         if let dc {
             sendClampedMonitorLayout(width: size.width, height: size.height, via: dc)
         }
     }
 
-    private func sendClampedMonitorLayout(width: Int, height: Int, via session: RDPDisplayControlSession) {
-        var finalWidth = width
-        var finalHeight = height
-        let caps = session.capabilities
+    static func clampedMonitorLayoutSize(
+        width: Int,
+        height: Int,
+        capabilities: RDPDisplayControlCapabilities?
+    ) -> (width: Int, height: Int) {
+        var clamped = displayControlSize(width: width, height: height)
+        guard let caps = capabilities else { return clamped }
         let maxArea = UInt64(caps.maxNumMonitors)
             .multipliedReportingOverflow(by: UInt64(caps.maxMonitorAreaFactorA)).partialValue
             .multipliedReportingOverflow(by: UInt64(caps.maxMonitorAreaFactorB)).partialValue
-        let requestedArea = UInt64(finalWidth) * UInt64(finalHeight)
+        let requestedArea = UInt64(clamped.width) * UInt64(clamped.height)
         if maxArea >= 40_000, requestedArea > maxArea {
             let scale = sqrt(Double(maxArea) / Double(requestedArea))
-            let clamped = Self.displayControlSize(
-                width: Int((Double(finalWidth) * scale).rounded(.down)),
-                height: Int((Double(finalHeight) * scale).rounded(.down))
+            clamped = displayControlSize(
+                width: Int((Double(clamped.width) * scale).rounded(.down)),
+                height: Int((Double(clamped.height) * scale).rounded(.down))
             )
-            finalWidth = clamped.width
-            finalHeight = clamped.height
         }
-        session.sendSingleMonitorLayout(width: UInt32(finalWidth), height: UInt32(finalHeight))
+        return clamped
+    }
+
+    private func sendClampedMonitorLayout(width: Int, height: Int, via session: RDPDisplayControlSession) {
+        let clamped = Self.clampedMonitorLayoutSize(
+            width: width,
+            height: height,
+            capabilities: session.capabilities
+        )
+        inputLock.lock()
+        let baseline = lastRequestedMonitorLayout ?? (width: framebuffer.width, height: framebuffer.height)
+        if baseline.width == clamped.width && baseline.height == clamped.height {
+            inputLock.unlock()
+            return
+        }
+        lastRequestedMonitorLayout = clamped
+        inputLock.unlock()
+        session.sendSingleMonitorLayout(width: UInt32(clamped.width), height: UInt32(clamped.height))
     }
 
     /// MS-RDPEDISP requires 200...8192 pixels per side and an even width; other layouts are dropped silently.
@@ -757,13 +802,23 @@ public final class RDPClient: @unchecked Sendable {
         defer { inputLock.unlock() }
 
         lastPublishedFiles = []
-        guard let clipboard = clipboardSession else { return nil }
+        pendingPublishedFiles = nil
         let normalized = text
             .replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")
             .replacingOccurrences(of: "\n", with: "\r\n")
-        clipboard.publishLocalUnicodeText(normalized)
-        return "Copied text to remote clipboard."
+        if let clipboard = clipboardSession {
+            pendingCutText = nil
+            clipboard.publishLocalUnicodeText(normalized)
+            return "Copied text to remote clipboard."
+        }
+        switch state {
+        case .connecting, .authenticating, .connected:
+            pendingCutText = normalized
+            return "Queued text for remote clipboard."
+        case .disconnected, .failed:
+            return nil
+        }
     }
 
     private func handleFormatListResponse(ok: Bool) {
@@ -782,11 +837,24 @@ public final class RDPClient: @unchecked Sendable {
         inputLock.lock()
         defer { inputLock.unlock() }
 
-        guard state == .connected || clipboardSession != nil else { return false }
-        lastPublishedFiles = files
-        pendingFormatListAck = onAcknowledged
-        clipboardSession?.publishLocalFiles(files)
-        return true
+        if let clipboard = clipboardSession {
+            lastPublishedFiles = files
+            pendingPublishedFiles = nil
+            pendingCutText = nil
+            pendingFormatListAck = onAcknowledged
+            clipboard.publishLocalFiles(files)
+            return true
+        }
+        switch state {
+        case .connecting, .authenticating, .connected:
+            lastPublishedFiles = files
+            pendingPublishedFiles = files
+            pendingCutText = nil
+            pendingFormatListAck = onAcknowledged
+            return true
+        case .disconnected, .failed:
+            return false
+        }
     }
 
     static func mapKeySymToScancode(_ keySym: UInt32) -> RDPKeyboardScancode? {

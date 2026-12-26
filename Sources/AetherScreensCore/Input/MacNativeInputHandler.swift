@@ -404,8 +404,26 @@ public final class MacNativeInputView: NSView, NSTextInputClient {
             return super.performKeyEquivalent(with: event)
         }
         if isRDP {
+            let mods = event.modifierFlags.intersection([.command, .control, .option, .shift])
             let chars = event.charactersIgnoringModifiers?.lowercased() ?? ""
-            if let first = chars.first, ["c", "v", "x", "a", "z", "s", "f"].contains(first),
+            if mods == [.command, .shift], chars == "z", let redoKey = MacKeyMap.keySym(for: "y") {
+                if lastModifierFlags.contains(.command) {
+                    onKeyEvent?(false, MacKeyMap.commandLeft)
+                    lastModifierFlags.remove(.command)
+                }
+                if lastModifierFlags.contains(.shift) {
+                    onKeyEvent?(false, MacKeyMap.shiftLeft)
+                    lastModifierFlags.remove(.shift)
+                }
+                onKeyEvent?(true, MacKeyMap.controlLeft)
+                onKeyEvent?(true, redoKey)
+                onKeyEvent?(false, redoKey)
+                onKeyEvent?(false, MacKeyMap.controlLeft)
+                return true
+            }
+            if mods == .command,
+               let first = chars.first,
+               ["c", "v", "x", "a", "z", "y", "s", "f", "r"].contains(first),
                let key = mapMacKeyCode(event.keyCode, characters: event.charactersIgnoringModifiers) {
                 if lastModifierFlags.contains(.command) {
                     onKeyEvent?(false, MacKeyMap.commandLeft)

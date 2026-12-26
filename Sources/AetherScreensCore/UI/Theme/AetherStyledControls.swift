@@ -18,7 +18,7 @@ public struct AetherPrimaryCapsuleButtonStyle: ButtonStyle {
             .frame(height: 32)
             .background(
                 tokens.ctaColor.opacity(isEnabled ? (configuration.isPressed ? 0.86 : 1.0) : 0.40),
-                in: Capsule()
+                in: Capsule(style: .continuous)
             )
             .scaleEffect(configuration.isPressed && !reduceMotion ? 0.975 : 1.0)
             .animation(reduceMotion ? nil : .spring(response: 0.20, dampingFraction: 0.82), value: configuration.isPressed)
@@ -42,10 +42,10 @@ public struct AetherSecondaryCapsuleButtonStyle: ButtonStyle {
             .frame(height: 32)
             .background(
                 (configuration.isPressed ? tokens.chipColor : tokens.panelColor),
-                in: Capsule()
+                in: Capsule(style: .continuous)
             )
             .overlay(
-                Capsule().strokeBorder(tokens.panelBorderColor, lineWidth: 0.85)
+                Capsule(style: .continuous).strokeBorder(tokens.panelBorderColor, lineWidth: 0.85)
             )
             .scaleEffect(configuration.isPressed && !reduceMotion ? 0.98 : 1.0)
             .animation(reduceMotion ? nil : .spring(response: 0.20, dampingFraction: 0.82), value: configuration.isPressed)

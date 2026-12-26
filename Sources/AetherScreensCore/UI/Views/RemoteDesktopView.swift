@@ -447,23 +447,28 @@ public struct RemoteDesktopView: View {
 
             // Observe the notice directly so it updates without another frame.
             if lockNotice.isCurtainActive {
+                let darkTokens = themeSnapshot.tokens(for: .dark)
                 VStack {
                     ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 8) {
-                            lockNoticeMessage
-                            lockNoticeActions
+                        HStack(spacing: 10) {
+                            lockNoticeMessage(tokens: darkTokens)
+                            lockNoticeActions(tokens: darkTokens)
                         }
                         .fixedSize(horizontal: true, vertical: false)
                         VStack(alignment: .leading, spacing: 8) {
-                            lockNoticeMessage
-                            lockNoticeActions
+                            lockNoticeMessage(tokens: darkTokens)
+                            lockNoticeActions(tokens: darkTokens)
                         }
                     }
-                    .foregroundColor(.white)
+                    .foregroundStyle(darkTokens.inkPrimaryColor)
                     .padding(.horizontal, 14)
-                    .padding(.vertical, 7)
-                    .background(Color.purple.opacity(0.9), in: RoundedRectangle(cornerRadius: 20))
-                    .shadow(color: .black.opacity(0.25), radius: 6, y: 2)
+                    .padding(.vertical, 8)
+                    .background(darkTokens.panelColor.opacity(0.95), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .strokeBorder(darkTokens.chipBorderColor, lineWidth: 0.85)
+                    )
+                    .shadow(color: .black.opacity(0.32), radius: 10, y: 4)
                     .padding(.horizontal, 12)
                     .padding(.top, 60)
                     Spacer()
@@ -520,61 +525,51 @@ public struct RemoteDesktopView: View {
         }
     }
 
-    private var lockNoticeMessage: some View {
+    private func lockNoticeMessage(tokens: AetherThemeTokens) -> some View {
         HStack(spacing: 8) {
             Image(systemName: "eye.slash.fill")
-                .font(.system(size: 18))
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(tokens.ctaColor)
                 .accessibilityHidden(true)
             Text(lockNotice.effectiveNoticeTitle)
-                .font(.caption.weight(.semibold))
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(tokens.inkPrimaryColor)
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
 
-    private var lockNoticeActions: some View {
+    private func lockNoticeActions(tokens: AetherThemeTokens) -> some View {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 8) {
-                lockNoticeDismissAction
-                lockNoticeReconnectAction
+                lockNoticeDismissAction(tokens: tokens)
+                lockNoticeReconnectAction(tokens: tokens)
             }
             .fixedSize(horizontal: true, vertical: false)
             VStack(alignment: .leading, spacing: 8) {
-                lockNoticeDismissAction
-                lockNoticeReconnectAction
+                lockNoticeDismissAction(tokens: tokens)
+                lockNoticeReconnectAction(tokens: tokens)
             }
         }
     }
 
-    private var lockNoticeDismissAction: some View {
+    private func lockNoticeDismissAction(tokens: AetherThemeTokens) -> some View {
         Button {
             withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
                 lockNotice.toggleCurtain()
             }
         } label: {
             Text(AppLocalization.string("Dismiss"))
-                .font(.caption2.weight(.bold))
-                .fixedSize(horizontal: true, vertical: false)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-                .frame(minWidth: 44, minHeight: 44)
-                .background(Color.white.opacity(0.2), in: Capsule())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(AetherSecondaryCapsuleButtonStyle(tokens: tokens))
     }
 
-    private var lockNoticeReconnectAction: some View {
+    private func lockNoticeReconnectAction(tokens: AetherThemeTokens) -> some View {
         Button {
             viewModel.reconnectSession()
         } label: {
             Text(AppLocalization.string("Reconnect"))
-                .font(.caption2.weight(.semibold))
-                .fixedSize(horizontal: true, vertical: false)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-                .frame(minWidth: 44, minHeight: 44)
-                .background(Color.white.opacity(0.2), in: Capsule())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(AetherPrimaryCapsuleButtonStyle(tokens: tokens))
         .help(AppLocalization.string("Restore the session if input stops responding after unlocking"))
     }
 
