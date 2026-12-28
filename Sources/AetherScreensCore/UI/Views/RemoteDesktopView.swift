@@ -21,19 +21,26 @@ public struct RemoteDesktopView: View {
     @Environment(\.scenePhase) private var scenePhase
     #endif
 
-    @State private var showingLogs: Bool = false
-    @State private var showingKeyboardCustomization = false
-    @State private var showingDisplayQuality = false
-    @State private var showingFileUpload = false
-    @State private var droppedUploadURLs: [URL] = []
     @State private var isUploadDropTargeted = false
-    @State private var showingFileDownload = false
-    @State private var showingQuickSnippets = false
     @State private var isWindowFloating = false
+    @State private var isMobileTopBarCollapsed = false
     @State private var topBarAutoHide = SessionTopBarAutoHide()
     private let managesSessionLifecycle: Bool
     private let onDisconnect: (() -> Void)?
     private let onReturnToLibrary: (() -> Void)?
+
+    private func sheetBinding(_ target: SessionViewModel.ActiveModalSheet) -> Binding<Bool> {
+        Binding(
+            get: { viewModel.activeModalSheet == target },
+            set: { isPresented in
+                if isPresented {
+                    viewModel.activeModalSheet = target
+                } else if viewModel.activeModalSheet == target {
+                    viewModel.activeModalSheet = nil
+                }
+            }
+        )
+    }
 
     public init(viewModel: SessionViewModel, managesSessionLifecycle: Bool = true, onDisconnect: (() -> Void)? = nil,
                 onReturnToLibrary: (() -> Void)? = nil) {
@@ -53,19 +60,13 @@ public struct RemoteDesktopView: View {
             ? (viewModel.rdpClient != nil && viewModel.sessionState == .connected)
             : (viewModel.client.fileCopyTransportGeneration != nil && !viewModel.isPreparingFileUpload && !viewModel.fileUploadCoordinator.isBusy)
         return !viewModel.isObserveOnly && !appLockService.blocksAccess && transportReady
-            && !showingFileUpload && !showingFileDownload
-            && !showingLogs && !showingKeyboardCustomization && !showingDisplayQuality
+            && viewModel.activeModalSheet == nil
     }
 
     /// The top bar stays visible whenever the session needs attention or a control it owns is in use.
     private var keepsTopBarVisible: Bool {
         #if os(macOS)
-        return !sessionPrefs.autoHideSessionTopBar
-            || viewModel.sessionState != .connected || !viewModel.hasReceivedFirstFrame
-            || viewModel.isAwaitingAutomaticReconnect || viewModel.isObserveOnly || voiceOverEnabled
-            || showingLogs || showingKeyboardCustomization || showingDisplayQuality || showingQuickSnippets
-            || showingFileUpload || showingFileDownload
-            || viewModel.isPromptingPassword || viewModel.sshPrompt != nil
+        return false
         #else
         return true
         #endif
@@ -94,138 +95,171 @@ public struct RemoteDesktopView: View {
     }
 
     public var body: some View {
-        GeometryReader { geometry in
-            #if os(iOS)
-            let sideDock = UIDevice.current.userInterfaceIdiom == .phone && geometry.size.width > geometry.size.height
-            let carouselDock = viewModel.keyboardConfiguration.position == .carousel
-            let floatingDock = UIDevice.current.userInterfaceIdiom == .pad && viewModel.keyboardConfiguration.position == .floating
-            #else
-            let sideDock = false
-            let floatingDock = false
-            let carouselDock = false
+        VStack(spacing: 0) {
+            #if os(macOS)
+            if !usesFullscreenLayout && viewModel.isKeyboardVisible && viewModel.keyboardConfiguration.position == .top {
+                MacKeyboardToolbar(
+                    viewModel: viewModel,
+                    showingCustomization: sheetBinding(.keyboardCustomization),
+                    usesSideDock: false
+                )
+                .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
+            }
             #endif
-            ZStack {
-                Color(red: 0.055, green: 0.07, blue: 0.09).ignoresSafeArea()
 
-                // Remote Screen View (Metal accelerated if available)
-                if viewModel.sessionState == .connected || viewModel.currentImage != nil || hasRetainedDesktopCanvas {
-                    remoteCanvas(geometry: geometry)
-                        .accessibilityElement(children: .contain)
-                        .accessibilityIdentifier(viewModel.hasReceivedFirstFrame ? "remote-desktop-frame" : "remote-desktop-loading")
-                        .overlay {
-                            if isTransientReconnectInProgress {
-                                ZStack(alignment: .top) {
-                                    Color.black.opacity(0.20).allowsHitTesting(false)
-                                    SeamlessReconnectPillView(
-                                        statusKey: statusDescription,
-                                        onReconnect: { viewModel.reconnectSession() }
-                                    )
-                                    .padding(.top, usesFullscreenLayout ? 16 : 68)
-                                }
-                                .transition(.opacity)
-                            } else if viewModel.sessionState != .connected && viewModel.sessionState != .initializing {
-                                ZStack {
-                                    Color.black.opacity(0.65)
-                                    connectingStateView
-                                }
-                            }
-                        }
-                } else {
-                    connectingStateView
-                }
-
-                // Initial Frame Loading HUD
+            GeometryReader { geometry in
+                #if os(iOS)
+                let sideDock = UIDevice.current.userInterfaceIdiom == .phone && geometry.size.width > geometry.size.height
+                let carouselDock = viewModel.keyboardConfiguration.position == .carousel
+                let floatingDock = UIDevice.current.userInterfaceIdiom == .pad && viewModel.keyboardConfiguration.position == .floating
+                #else
+                let sideDock = false
+                let floatingDock = false
+                let carouselDock = false
+                #endif
                 ZStack {
-                    if isWaitingForFirstFrame {
-                        firstFrameLoadingHUD
-                            .frame(maxWidth: min(360, max(0, geometry.size.width - 32)))
-                    }
-                }
-                // Animate HUD insertion/removal independently of framebuffer and input updates.
-                .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: isWaitingForFirstFrame)
+                    Color(red: 0.055, green: 0.07, blue: 0.09).ignoresSafeArea()
 
-                // Floating Top Controls Bar & Diagnostic HUD
-                if !usesFullscreenLayout {
-                    let toolbarAtTop = sideDock || viewModel.keyboardConfiguration.position == .top
-                    ZStack(alignment: toolbarAtTop ? .topLeading : .bottomLeading) {
-                        VStack {
-                            if topBarAutoHide.isRevealed {
-                                floatingTopBar(availableWidth: geometry.size.width).padding(.top, 12)
-                                    .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
+                    // Remote Screen View (Metal accelerated if available)
+                    if viewModel.sessionState == .connected || viewModel.currentImage != nil || hasRetainedDesktopCanvas {
+                        remoteCanvas(geometry: geometry)
+                            .accessibilityElement(children: .contain)
+                            .accessibilityIdentifier(viewModel.hasReceivedFirstFrame ? "remote-desktop-frame" : "remote-desktop-loading")
+                            .overlay {
+                                if isTransientReconnectInProgress {
+                                    ZStack(alignment: .top) {
+                                        Color.black.opacity(0.20).allowsHitTesting(false)
+                                        SeamlessReconnectPillView(
+                                            statusKey: statusDescription,
+                                            onReconnect: { viewModel.reconnectSession() }
+                                        )
+                                        #if os(macOS)
+                                        .padding(.top, 14)
+                                        #else
+                                        .padding(.top, usesFullscreenLayout || isMobileTopBarCollapsed ? 16 : 68)
+                                        #endif
+                                    }
+                                    .transition(.opacity)
+                                } else if viewModel.sessionState != .connected && viewModel.sessionState != .initializing {
+                                    ZStack {
+                                        Color.black.opacity(0.65)
+                                        connectingStateView
+                                    }
+                                }
                             }
-                            Spacer()
-                        }
-                        .frame(maxWidth: .infinity)
-                        .animation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.86), value: topBarAutoHide.isRevealed)
-                        if viewModel.isKeyboardVisible && !floatingDock && !carouselDock {
-                            // Keep one view identity across rotation so expansion and focus survive.
-                            MacKeyboardToolbar(viewModel: viewModel, showingCustomization: $showingKeyboardCustomization, usesSideDock: sideDock)
-                                .padding(.top, toolbarAtTop ? 76 : 0)
-                                .transition(reduceMotion ? .opacity : .move(edge: sideDock ? .leading : (toolbarAtTop ? .top : .bottom)).combined(with: .opacity))
+                    } else {
+                        connectingStateView
+                    }
+
+                    // Initial Frame Loading HUD
+                    ZStack {
+                        if isWaitingForFirstFrame {
+                            firstFrameLoadingHUD
+                                .frame(maxWidth: min(360, max(0, geometry.size.width - 32)))
                         }
                     }
-                    // Animate controls only; pointer and framebuffer updates must stay immediate.
+                    // Animate HUD insertion/removal independently of framebuffer and input updates.
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: isWaitingForFirstFrame)
+
+                    #if !os(macOS)
+                    // iOS / iPadOS Collapsible Top Controls Bar & Keyboard Dock
+                    if !usesFullscreenLayout {
+                        let toolbarAtTop = sideDock || viewModel.keyboardConfiguration.position == .top
+                        ZStack(alignment: toolbarAtTop ? .topLeading : .bottomLeading) {
+                            VStack {
+                                if isMobileTopBarCollapsed {
+                                    HStack {
+                                        Spacer()
+                                        Button {
+                                            withAnimation(reduceMotion ? nil : .spring(response: 0.24, dampingFraction: 0.88)) {
+                                                isMobileTopBarCollapsed = false
+                                            }
+                                        } label: {
+                                            Image(systemName: "chevron.down")
+                                                .font(.system(size: 13, weight: .bold))
+                                                .foregroundStyle(.white)
+                                                .frame(width: 40, height: 32)
+                                                .background(floatingTopBarBackground)
+                                                .overlay(Capsule().strokeBorder(hudTokens.chipBorderColor.opacity(0.75), lineWidth: 0.85))
+                                        }
+                                        .buttonStyle(ControlPressStyle())
+                                        .padding(.trailing, 14)
+                                        .padding(.top, 10)
+                                        .accessibilityLabel(AppLocalization.string("Show Session Toolbar"))
+                                    }
+                                } else if topBarAutoHide.isRevealed {
+                                    floatingTopBar(availableWidth: geometry.size.width).padding(.top, 12)
+                                        .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
+                                }
+                                Spacer()
+                            }
+                            .frame(maxWidth: .infinity)
+                            .animation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.86), value: topBarAutoHide.isRevealed)
+                            if viewModel.isKeyboardVisible && !floatingDock && !carouselDock {
+                                MacKeyboardToolbar(
+                                    viewModel: viewModel,
+                                    showingCustomization: sheetBinding(.keyboardCustomization),
+                                    usesSideDock: sideDock
+                                )
+                                .padding(.top, (toolbarAtTop && !isMobileTopBarCollapsed) ? 76 : 0)
+                                .transition(reduceMotion ? .opacity : .move(edge: sideDock ? .leading : (toolbarAtTop ? .top : .bottom)).combined(with: .opacity))
+                            }
+                        }
+                        .animation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.9),
+                                   value: viewModel.isKeyboardVisible)
+                    }
+                    ZStack {
+                        if !usesFullscreenLayout && viewModel.isKeyboardVisible && floatingDock {
+                            FloatingKeyboardToolbar(viewModel: viewModel, showingCustomization: sheetBinding(.keyboardCustomization))
+                                .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.96)))
+                        }
+                        #if os(iOS)
+                        if !usesFullscreenLayout && viewModel.isKeyboardVisible && carouselDock {
+                            CarouselKeyboardToolbar(viewModel: viewModel) {
+                                if let onDisconnect { onDisconnect() }
+                                else { viewModel.requestDisconnect(); dismiss() }
+                            }
+                            .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.96)))
+                        }
+                        #endif
+                    }
                     .animation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.9),
                                value: viewModel.isKeyboardVisible)
-                }
-                // Animate overlay presentation without carrying its transaction
-                // into the remote canvas or pointer transport.
-                ZStack {
-                    if !usesFullscreenLayout && viewModel.isKeyboardVisible && floatingDock {
-                        FloatingKeyboardToolbar(viewModel: viewModel, showingCustomization: $showingKeyboardCustomization)
-                            .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.96)))
-                    }
-                    #if os(iOS)
-                    if !usesFullscreenLayout && viewModel.isKeyboardVisible && carouselDock {
-                        CarouselKeyboardToolbar(viewModel: viewModel) {
-                            if let onDisconnect { onDisconnect() }
-                            else { viewModel.requestDisconnect(); dismiss() }
-                        }
-                        .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.96)))
-                    }
                     #endif
                 }
-                .animation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.9),
-                           value: viewModel.isKeyboardVisible)
+                .task(id: "\(geometry.size.width)x\(geometry.size.height)_\(viewModel.autoFitResolution)_\(viewModel.sessionState == .connected)") {
+                    guard viewModel.isRDP, viewModel.autoFitResolution, viewModel.sessionState == .connected else { return }
+                    do {
+                        try await Task.sleep(nanoseconds: 350_000_000)
+                        let targetWidth = Int(geometry.size.width)
+                        let targetHeight = Int(geometry.size.height)
+                        guard targetWidth >= 640, targetHeight >= 480 else { return }
+                        let currentW = Int(viewModel.remoteDesktopSize.width)
+                        let currentH = Int(viewModel.remoteDesktopSize.height)
+                        if abs(currentW - targetWidth) >= 4 || abs(currentH - targetHeight) >= 4 {
+                            viewModel.updateRemoteDesktopResolution(width: targetWidth, height: targetHeight)
+                        }
+                    } catch {}
+                }
             }
+
             #if os(macOS)
-            .background(TopEdgeHoverDetector { y in
-                // Write only on zone changes so pointer motion does not re-render the session view.
-                var next = topBarAutoHide
-                next.pointerMoved(toY: y)
-                if next != topBarAutoHide { topBarAutoHide = next }
-            })
+            if !usesFullscreenLayout && viewModel.isKeyboardVisible && viewModel.keyboardConfiguration.position != .top {
+                MacKeyboardToolbar(
+                    viewModel: viewModel,
+                    showingCustomization: sheetBinding(.keyboardCustomization),
+                    usesSideDock: false
+                )
+                .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+            }
             #endif
-            .onChange(of: keepsTopBarVisible, initial: true) { _, keep in topBarAutoHide.setPinned(keep) }
-            .task(id: topBarAutoHide.timerGeneration) {
-                guard let timer = topBarAutoHide.pendingTimer else { return }
-                let generation = topBarAutoHide.timerGeneration
-                try? await Task.sleep(nanoseconds: UInt64(SessionTopBarAutoHide.delay(for: timer) * 1_000_000_000))
-                guard !Task.isCancelled else { return }
-                topBarAutoHide.timerFired(timer, generation: generation)
-            }
-            .task(id: "\(geometry.size.width)x\(geometry.size.height)_\(viewModel.autoFitResolution)_\(viewModel.sessionState == .connected)") {
-                guard viewModel.isRDP, viewModel.autoFitResolution, viewModel.sessionState == .connected else { return }
-                do {
-                    try await Task.sleep(nanoseconds: 350_000_000)
-                    let targetWidth = Int(geometry.size.width)
-                    let targetHeight = Int(geometry.size.height)
-                    guard targetWidth >= 640, targetHeight >= 480 else { return }
-                    let currentW = Int(viewModel.remoteDesktopSize.width)
-                    let currentH = Int(viewModel.remoteDesktopSize.height)
-                    if abs(currentW - targetWidth) >= 4 || abs(currentH - targetHeight) >= 4 {
-                        viewModel.updateRemoteDesktopResolution(width: targetWidth, height: targetHeight)
-                    }
-                } catch {}
-            }
         }
+        .animation(reduceMotion ? nil : .spring(response: 0.26, dampingFraction: 0.9), value: viewModel.isKeyboardVisible)
         .overlay(alignment: .topTrailing) {
             FileTransferProgressView(store: viewModel.fileTransfers)
                 .padding(12)
                 #if canImport(UIKit)
-                .padding(.top, usesFullscreenLayout ? 0 : 76)
-                #else
-                .padding(.top, 44)
+                .padding(.top, (usesFullscreenLayout || isMobileTopBarCollapsed) ? 0 : 76)
                 #endif
         }
         .overlay(alignment: .top) {
@@ -269,7 +303,11 @@ public struct RemoteDesktopView: View {
                 }
             }
             .padding(.horizontal, 12)
-            .padding(.top, usesFullscreenLayout ? 12 : 68)
+            #if os(macOS)
+            .padding(.top, 12)
+            #else
+            .padding(.top, (usesFullscreenLayout || isMobileTopBarCollapsed) ? 12 : 68)
+            #endif
         }
         #if canImport(UIKit)
         .ignoresSafeArea(usesFullscreenLayout ? .all : [])
@@ -344,31 +382,31 @@ public struct RemoteDesktopView: View {
             .presentationDragIndicator(.visible)
             #endif
         }
-        .sheet(isPresented: $showingLogs) {
-            DiagnosticLogView()
+        .sheet(item: $viewModel.activeModalSheet, onDismiss: {
+            viewModel.droppedUploadURLs = []
+        }) { sheet in
+            switch sheet {
+            case .logs:
+                DiagnosticLogView()
+                    .aetherThemeRoot()
+            case .keyboardCustomization:
+                KeyboardToolbarSettingsView(configuration: $viewModel.keyboardConfiguration)
+                    .aetherThemeRoot()
+            case .displayQuality:
+                DisplayQualitySettingsView(viewModel: viewModel)
+                    .aetherThemeRoot()
+            case .fileUpload:
+                FileUploadSheet(viewModel: viewModel, initialURLs: viewModel.droppedUploadURLs)
+                    .aetherThemeRoot()
+            case .fileDownload:
+                FileDownloadSheet(viewModel: viewModel)
+                    .aetherThemeRoot()
+            case .quickSnippets:
+                QuickSnippetsSheet { snippet in
+                    viewModel.executeQuickSnippet(snippet)
+                }
                 .aetherThemeRoot()
-        }
-        .sheet(isPresented: $showingKeyboardCustomization) {
-            KeyboardToolbarSettingsView(configuration: $viewModel.keyboardConfiguration)
-                .aetherThemeRoot()
-        }
-        .sheet(isPresented: $showingDisplayQuality) {
-            DisplayQualitySettingsView(viewModel: viewModel)
-                .aetherThemeRoot()
-        }
-        .sheet(isPresented: $showingFileUpload, onDismiss: { droppedUploadURLs = [] }) {
-            FileUploadSheet(viewModel: viewModel, initialURLs: droppedUploadURLs)
-                .aetherThemeRoot()
-        }
-        .sheet(isPresented: $showingFileDownload) {
-            FileDownloadSheet(viewModel: viewModel)
-                .aetherThemeRoot()
-        }
-        .sheet(isPresented: $showingQuickSnippets) {
-            QuickSnippetsSheet { snippet in
-                viewModel.executeQuickSnippet(snippet)
             }
-            .aetherThemeRoot()
         }
     }
 
@@ -514,7 +552,11 @@ public struct RemoteDesktopView: View {
                     .aetherHUDHitShield()
                     .shadow(color: .black.opacity(0.32), radius: 10, y: 4)
                     .padding(.horizontal, 12)
+                    #if os(macOS)
+                    .padding(.top, 14)
+                    #else
                     .padding(.top, 60)
+                    #endif
                     Spacer()
                 }
                 .frame(maxWidth: .infinity)
@@ -556,9 +598,9 @@ public struct RemoteDesktopView: View {
             if viewModel.isRDP {
                 viewModel.transferDroppedFilesToRDP(urls: validURLs, at: location, in: geometry.size)
             } else {
-                droppedUploadURLs = validURLs
+                viewModel.droppedUploadURLs = validURLs
                 viewModel.fileUploadNotice = nil
-                showingFileUpload = true
+                viewModel.activeModalSheet = .fileUpload
             }
             return true
         }, isTargeted: { isUploadDropTargeted = $0 })
@@ -723,8 +765,12 @@ public struct RemoteDesktopView: View {
                 .frame(maxWidth: .infinity)
         }
         .defaultScrollAnchor(.center)
+        #if os(macOS)
+        .padding(.vertical, 24)
+        #else
         .padding(.top, 76)
         .padding(.bottom, 24)
+        #endif
         .accessibilityIdentifier("connection-recovery")
     }
 
@@ -798,7 +844,7 @@ public struct RemoteDesktopView: View {
                 .padding(.top, 4)
 
                 Button {
-                    showingLogs = true
+                    viewModel.activeModalSheet = .logs
                 } label: {
                     Label(AppLocalization.string("View Diagnostic Logs"), systemImage: "text.book.closed")
                         .font(.caption)
@@ -931,9 +977,9 @@ public struct RemoteDesktopView: View {
 
             Menu {
                 Button {
-                    droppedUploadURLs = []
+                    viewModel.droppedUploadURLs = []
                     viewModel.fileUploadNotice = nil
-                    showingFileUpload = true
+                    viewModel.activeModalSheet = .fileUpload
                 } label: {
                     Label(AppLocalization.string("Send File or Folder"), systemImage: "doc.badge.arrow.up")
                 }
@@ -941,7 +987,7 @@ public struct RemoteDesktopView: View {
 
                 Button {
                     viewModel.fileDownloadNotice = nil
-                    showingFileDownload = true
+                    viewModel.activeModalSheet = .fileDownload
                 } label: {
                     Label(AppLocalization.string("Receive File or Folder"), systemImage: "arrow.down.doc")
                 }
@@ -1078,7 +1124,7 @@ public struct RemoteDesktopView: View {
             .help(AppLocalization.string("Save Screenshot"))
             .accessibilityLabel(AppLocalization.string("Save Screenshot"))
 
-            Button { showingLogs = true } label: {
+            Button { viewModel.activeModalSheet = .logs } label: {
                 controlIcon("list.bullet.rectangle")
             }
             .help(AppLocalization.string("View Diagnostic Logs"))
@@ -1111,12 +1157,12 @@ public struct RemoteDesktopView: View {
                     }
                     Divider()
                 }
-                Button { droppedUploadURLs = []; viewModel.fileUploadNotice = nil; showingFileUpload = true } label: {
+                Button { viewModel.droppedUploadURLs = []; viewModel.fileUploadNotice = nil; viewModel.activeModalSheet = .fileUpload } label: {
                     Label(AppLocalization.string("Send File or Folder"), systemImage: "doc.badge.arrow.up")
                 }
                 .disabled(!viewModel.canStartFileUpload)
                 .accessibilityIdentifier("session-send-file")
-                Button { viewModel.fileDownloadNotice = nil; showingFileDownload = true } label: {
+                Button { viewModel.fileDownloadNotice = nil; viewModel.activeModalSheet = .fileDownload } label: {
                     Label(AppLocalization.string("Receive File or Folder"), systemImage: "arrow.down.doc")
                 }
                 .disabled(!viewModel.canStartFileDownload)
@@ -1165,17 +1211,17 @@ public struct RemoteDesktopView: View {
                 } label: {
                     Label(AppLocalization.string("Screenshot"), systemImage: "camera")
                 }
-                Button { showingKeyboardCustomization = true } label: {
+                Button { viewModel.activeModalSheet = .keyboardCustomization } label: {
                     Label(AppLocalization.string("Customize Keyboard Toolbar"), systemImage: "slider.horizontal.3")
                 }
                 .accessibilityIdentifier("session-customize-keyboard")
-                Button { showingDisplayQuality = true } label: {
+                Button { viewModel.activeModalSheet = .displayQuality } label: {
                     Label(AppLocalization.string("Display Quality"), systemImage: "photo")
                 }
                 .accessibilityIdentifier("session-display-quality")
                 Divider()
                 #if canImport(UIKit)
-                Button { showingLogs = true } label: {
+                Button { viewModel.activeModalSheet = .logs } label: {
                     Label(AppLocalization.string("Diagnostic Logs"), systemImage: "list.bullet.rectangle")
                 }
                 #endif
@@ -1273,6 +1319,17 @@ public struct RemoteDesktopView: View {
             }
             .accessibilityLabel(AppLocalization.string(viewModel.isKeyboardVisible ? "Hide Keyboard" : "Show Keyboard"))
             .disabled(viewModel.isObserveOnly)
+
+            #if !os(macOS)
+            Button {
+                withAnimation(reduceMotion ? nil : .spring(response: 0.24, dampingFraction: 0.88)) {
+                    isMobileTopBarCollapsed = true
+                }
+            } label: {
+                controlIcon("chevron.up")
+            }
+            .accessibilityLabel(AppLocalization.string("Hide Session Toolbar"))
+            #endif
         }
         .buttonStyle(ControlPressStyle())
         .padding(.horizontal, 12)
@@ -1477,7 +1534,7 @@ public struct RemoteDesktopView: View {
                     Divider()
                 }
                 Button {
-                    showingQuickSnippets = true
+                    viewModel.activeModalSheet = .quickSnippets
                 } label: {
                     Label(AppLocalization.string("Manage Quick Snippets…"), systemImage: "slider.horizontal.3")
                 }

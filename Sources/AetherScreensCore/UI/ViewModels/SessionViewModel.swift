@@ -55,6 +55,19 @@ public final class SessionViewModel: ObservableObject, Identifiable {
     public let metrics: PerformanceMetrics
     public let metalRenderer: MetalScreenRenderer?
 
+    public enum ActiveModalSheet: String, Identifiable, Sendable {
+        case logs
+        case keyboardCustomization
+        case displayQuality
+        case fileUpload
+        case fileDownload
+        case quickSnippets
+
+        public var id: String { rawValue }
+    }
+
+    @Published public var activeModalSheet: ActiveModalSheet?
+    @Published public var droppedUploadURLs: [URL] = []
     @Published public var passwordSaveNotice: String?
     @Published public var sessionState: RFBClient.State = .disconnected
     @Published public private(set) var isAwaitingAutomaticReconnect = false

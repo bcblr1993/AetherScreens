@@ -141,6 +141,17 @@ struct AetherScreensMainApp: App {
 
                 Divider()
 
+                let toolbarVisible = activeSession.map { SessionWindowManager.shared.isToolbarVisible(for: $0) } ?? sessionPrefs.showSessionToolbar
+                Button(AppLocalization.string(toolbarVisible ? "Hide Session Toolbar" : "Show Session Toolbar")) {
+                    if let s = activeSession {
+                        SessionWindowManager.shared.toggleToolbar(for: s)
+                    } else {
+                        sessionPrefs.showSessionToolbar.toggle()
+                        SessionWindowManager.shared.setAllToolbarsVisible(sessionPrefs.showSessionToolbar)
+                    }
+                }
+                .keyboardShortcut("t", modifiers: [.command, .option])
+
                 Button(AppLocalization.string("Show Performance HUD")) {
                     sessionPrefs.showPerformanceHUD.toggle()
                 }

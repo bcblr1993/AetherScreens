@@ -8,6 +8,7 @@ public final class AppSessionPreferences: ObservableObject {
 
     private enum Keys {
         static let autoHideTopBar = "aetherscreens.prefs.autoHideSessionTopBar"
+        static let showSessionToolbar = "aetherscreens.prefs.showSessionToolbar"
         static let showPerformanceHUD = "aetherscreens.prefs.showPerformanceHUD"
         static let confirmCloseActive = "aetherscreens.prefs.confirmBeforeClosingActiveSession"
         static let autoProbeOnLaunch = "aetherscreens.prefs.autoProbeReachabilityOnLaunch"
@@ -21,6 +22,10 @@ public final class AppSessionPreferences: ObservableObject {
 
     @Published public var autoHideSessionTopBar: Bool {
         didSet { defaults.set(autoHideSessionTopBar, forKey: Keys.autoHideTopBar) }
+    }
+
+    @Published public var showSessionToolbar: Bool {
+        didSet { defaults.set(showSessionToolbar, forKey: Keys.showSessionToolbar) }
     }
 
     @Published public var showPerformanceHUD: Bool {
@@ -54,6 +59,7 @@ public final class AppSessionPreferences: ObservableObject {
     public init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         self.autoHideSessionTopBar = defaults.object(forKey: Keys.autoHideTopBar) as? Bool ?? true
+        self.showSessionToolbar = defaults.object(forKey: Keys.showSessionToolbar) as? Bool ?? true
         self.showPerformanceHUD = defaults.object(forKey: Keys.showPerformanceHUD) as? Bool ?? true
         self.confirmBeforeClosingActiveSession = defaults.object(forKey: Keys.confirmCloseActive) as? Bool ?? true
         self.autoProbeReachabilityOnLaunch = defaults.object(forKey: Keys.autoProbeOnLaunch) as? Bool ?? true

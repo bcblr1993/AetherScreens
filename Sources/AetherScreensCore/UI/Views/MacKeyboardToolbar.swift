@@ -96,36 +96,57 @@ public struct MacKeyboardToolbar: View {
                 Divider()
             }
 
-            // The phone landscape dock scrolls vertically without resizing the canvas.
-            ScrollView(usesSideDock ? .vertical : .horizontal, showsIndicators: DeviceListView.showsHorizontalScroller && !usesSideDock) {
-                let layout = usesSideDock ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
-                layout {
-                    ForEach(viewModel.keyboardConfiguration.items.filter(\.isVisible)) { item in
-                        configuredButton(item.action)
-                            .accessibilityIdentifier("keyboard-action-\(item.action.rawValue)")
-                            .accessibilityLabel(AppLocalization.string(item.action.rawValue))
+            // The phone landscape dock scrolls vertically without resizing the canvas;
+            // horizontal docks pin Customize and Close (×) on the trailing edge so they never scroll off-screen.
+            if usesSideDock {
+                ScrollView(.vertical, showsIndicators: false) {
+                    VStack(spacing: 8) {
+                        ForEach(viewModel.keyboardConfiguration.items.filter(\.isVisible)) { item in
+                            configuredButton(item.action)
+                                .accessibilityIdentifier("keyboard-action-\(item.action.rawValue)")
+                                .accessibilityLabel(AppLocalization.string(item.action.rawValue))
+                        }
+                        customizeKeyboardButton
+                        closeKeyboardButton
                     }
-                    Button {
-                        showingCustomization = true
-                    } label: {
-                        Image(systemName: "slider.horizontal.3")
-                            .font(.system(size: 12, weight: .semibold))
-                            .frame(minWidth: buttonHeight, minHeight: buttonHeight)
-                            .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                            .contentShape(Rectangle())
-                    }
-                    .accessibilityLabel(AppLocalization.string("Customize Keyboard Toolbar"))
-                    .help(AppLocalization.string("Customize Keyboard Toolbar"))
-                    .buttonStyle(ControlPressStyle())
-
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
+                .frame(width: 104)
+                .background(.bar)
+                .accessibilityIdentifier("keyboard-toolbar-scroll")
+                .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                HStack(spacing: 0) {
+                    ScrollView(.horizontal, showsIndicators: DeviceListView.showsHorizontalScroller) {
+                        HStack(spacing: 8) {
+                            ForEach(viewModel.keyboardConfiguration.items.filter(\.isVisible)) { item in
+                                configuredButton(item.action)
+                                    .accessibilityIdentifier("keyboard-action-\(item.action.rawValue)")
+                                    .accessibilityLabel(AppLocalization.string(item.action.rawValue))
+                            }
+                        }
+                        .padding(.leading, 12)
+                        .padding(.trailing, 8)
+                        .padding(.vertical, 8)
+                    }
+                    .accessibilityIdentifier("keyboard-toolbar-scroll")
+
+                    Rectangle()
+                        .fill(Color.primary.opacity(0.10))
+                        .frame(width: 0.75, height: max(20, buttonHeight - 10))
+
+                    HStack(spacing: 6) {
+                        customizeKeyboardButton
+                        closeKeyboardButton
+                    }
+                    .padding(.leading, 8)
+                    .padding(.trailing, 12)
+                    .padding(.vertical, 8)
+                }
+                .frame(height: buttonHeight + 16)
+                .background(.bar)
             }
-            .frame(width: usesSideDock ? 104 : nil, height: usesSideDock ? nil : buttonHeight + 16)
-            .background(.bar)
-            .accessibilityIdentifier("keyboard-toolbar-scroll")
-            .frame(maxWidth: usesSideDock ? .infinity : nil, alignment: .leading)
         }
         .background {
             if !usesSideDock { Rectangle().fill(.regularMaterial) }
@@ -138,6 +159,38 @@ public struct MacKeyboardToolbar: View {
         .onChange(of: showingTextInput) { value in if !value { textInputFocused = false } }
         .animation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.9), value: showingTextInput)
         .animation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.9), value: showingFunctionKeys)
+    }
+
+    private var customizeKeyboardButton: some View {
+        Button {
+            showingCustomization = true
+        } label: {
+            Image(systemName: "slider.horizontal.3")
+                .font(.system(size: 12, weight: .semibold))
+                .frame(minWidth: buttonHeight, minHeight: buttonHeight)
+                .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel(AppLocalization.string("Customize Keyboard Toolbar"))
+        .accessibilityIdentifier("keyboard-toolbar-customize")
+        .help(AppLocalization.string("Customize Keyboard Toolbar"))
+        .buttonStyle(ControlPressStyle())
+    }
+
+    private var closeKeyboardButton: some View {
+        Button {
+            viewModel.isKeyboardVisible = false
+        } label: {
+            Image(systemName: "xmark")
+                .font(.system(size: 12, weight: .semibold))
+                .frame(minWidth: buttonHeight, minHeight: buttonHeight)
+                .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel(AppLocalization.string("Hide Keyboard"))
+        .accessibilityIdentifier("keyboard-toolbar-close")
+        .help(AppLocalization.string("Hide Keyboard"))
+        .buttonStyle(ControlPressStyle())
     }
 
     private var expansionTransition: AnyTransition {

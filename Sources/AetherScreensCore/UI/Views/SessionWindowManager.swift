@@ -9,6 +9,7 @@ public final class SessionWindowManager: NSObject, NSWindowDelegate {
     public static let shared = SessionWindowManager()
     private let registry = SessionRegistry.shared
     private var controllers: [UUID: NSWindowController] = [:]
+    private var toolbarControllers: [UUID: SessionWindowToolbarController] = [:]
     private var auxiliaryControllers: [String: NSWindowController] = [:]
     private var programmaticClosingIDs: Set<UUID> = []
 
@@ -43,6 +44,15 @@ public final class SessionWindowManager: NSObject, NSWindowDelegate {
         window.minSize = NSSize(width: 800, height: 560)
         window.isReleasedWhenClosed = false
         window.contentView = Self.makeHostingView(content)
+        let toolbarController = SessionWindowToolbarController(
+            window: window,
+            session: registered,
+            onDisconnect: { [weak self] in
+                registered.requestDisconnect()
+                self?.close(id)
+            }
+        )
+        toolbarControllers[id] = toolbarController
         window.delegate = self
         window.center()
         if let previous = controllers.values.first?.window {
@@ -177,6 +187,27 @@ public final class SessionWindowManager: NSObject, NSWindowDelegate {
         return nil
     }
 
+    public func isToolbarVisible(for session: SessionViewModel) -> Bool {
+        for (id, controller) in toolbarControllers where registry.session(for: id) === session {
+            return controller.isToolbarVisible
+        }
+        return AppSessionPreferences.shared.showSessionToolbar
+    }
+
+    public func toggleToolbar(for session: SessionViewModel) {
+        for (id, controller) in toolbarControllers where registry.session(for: id) === session {
+            controller.toggleToolbar()
+            return
+        }
+        AppSessionPreferences.shared.showSessionToolbar.toggle()
+    }
+
+    public func setAllToolbarsVisible(_ visible: Bool) {
+        for controller in toolbarControllers.values {
+            controller.setToolbarVisible(visible)
+        }
+    }
+
     public func isFloating(for session: SessionViewModel) -> Bool {
         guard let window = window(for: session) else { return false }
         return window.level == .floating
@@ -269,6 +300,7 @@ public final class SessionWindowManager: NSObject, NSWindowDelegate {
             session.rdpClient?.disconnect()
         }
         controllers.removeValue(forKey: id)
+        toolbarControllers.removeValue(forKey: id)
     }
 }
 

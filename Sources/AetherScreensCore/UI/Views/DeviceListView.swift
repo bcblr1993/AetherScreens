@@ -1893,8 +1893,17 @@ public struct TailscaleSettingsSheet: View {
             Toggle(AppLocalization.string("Show Performance HUD"), isOn: $sessionPrefs.showPerformanceHUD)
                 .accessibilityIdentifier("prefs-show-hud")
             #if os(macOS)
-            Toggle(AppLocalization.string("Auto-Hide Session Top Bar"), isOn: $sessionPrefs.autoHideSessionTopBar)
-                .accessibilityIdentifier("prefs-autohide-topbar")
+            Toggle(
+                AppLocalization.string("Show Session Toolbar"),
+                isOn: Binding(
+                    get: { sessionPrefs.showSessionToolbar },
+                    set: { visible in
+                        sessionPrefs.showSessionToolbar = visible
+                        SessionWindowManager.shared.setAllToolbarsVisible(visible)
+                    }
+                )
+            )
+            .accessibilityIdentifier("prefs-show-session-toolbar")
             Toggle(AppLocalization.string("Confirm Before Closing Active Session"), isOn: $sessionPrefs.confirmBeforeClosingActiveSession)
                 .accessibilityIdentifier("prefs-confirm-close")
             Toggle(AppLocalization.string("Prefer Tabbed Session Windows"), isOn: $sessionPrefs.preferTabbedSessionWindows)

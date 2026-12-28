@@ -974,3 +974,9 @@
 "Switch to Observe Only Mode" = "Switch to Observe Only Mode";
 "Switch to Control Mode" = "Switch to Control Mode";
 "Back" = "Back";
+"Session Controls" = "Session Controls";
+"Controls" = "Controls";
+"Show Session Toolbar" = "Show Session Toolbar";
+"Hide Session Toolbar" = "Hide Session Toolbar";
+"Show Session Toolbar (⌥⌘T)" = "Show Session Toolbar (⌥⌘T)";
+"Hide Session Toolbar (⌥⌘T)" = "Hide Session Toolbar (⌥⌘T)";

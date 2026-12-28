@@ -974,3 +974,9 @@
 "Switch to Observe Only Mode" = "切换为仅观察模式";
 "Switch to Control Mode" = "切换为控制模式";
 "Back" = "返回";
+"Session Controls" = "会话控制";
+"Controls" = "控制栏";
+"Show Session Toolbar" = "显示会话顶部控制栏";
+"Hide Session Toolbar" = "隐藏会话顶部控制栏";
+"Show Session Toolbar (⌥⌘T)" = "显示会话顶部控制栏 (⌥⌘T)";
+"Hide Session Toolbar (⌥⌘T)" = "隐藏会话顶部控制栏 (⌥⌘T)";
