@@ -108,7 +108,7 @@ public struct QuickSwitcherView: View {
         viewModel: DeviceListViewModel,
         onFocusSession: @escaping (UUID) -> Void,
         onConnectDevice: @escaping (RemoteDevice, Bool) -> Void,
-        onConnectNearby: @escaping (DiscoveredMac) -> Void,
+        onConnectNearby: @escaping (DiscoveredMac) -> Void = { _ in },
         onQuickAddressConnect: @escaping (String, String, RemoteDevice.RemoteProtocol) -> Void
     ) {
         self.viewModel = viewModel
@@ -127,7 +127,7 @@ public struct QuickSwitcherView: View {
             query: query,
             sessions: sessionRegistry.sessions,
             devices: viewModel.devices,
-            nearbyMacs: viewModel.discoveredNearbyMacs
+            nearbyMacs: []
         )
     }
 
@@ -188,23 +188,6 @@ public struct QuickSwitcherView: View {
                 primaryAction: {
                     dismiss()
                     onConnectDevice(device, false)
-                }
-            ))
-        }
-
-        for mac in current.nearbyMacs {
-            rows.append(PaletteRow(
-                id: "nearby-\(mac.id)",
-                title: mac.name,
-                subtitle: mac.displayAddress,
-                badge: "Bonjour",
-                icon: "dot.radiowaves.left.and.right",
-                deviceType: .mac,
-                isLive: false,
-                observeAction: nil,
-                primaryAction: {
-                    dismiss()
-                    onConnectNearby(mac)
                 }
             ))
         }

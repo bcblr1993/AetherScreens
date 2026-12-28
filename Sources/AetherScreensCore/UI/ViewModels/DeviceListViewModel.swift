@@ -72,7 +72,7 @@ public final class DeviceListViewModel: ObservableObject {
 
     public init(store: DeviceStore = .shared, bonjourService: BonjourDiscoveryService = .shared,
                 sshTrust: SSHHostTrustStore = .shared, syncService: ComputerSyncService? = nil,
-                userDefaults: UserDefaults = .standard) {
+                userDefaults: UserDefaults = .standard, enableBonjourDiscovery: Bool = false) {
         self.store = store
         self.userDefaults = userDefaults
         self.sshCredentials = store.sshCredentials
@@ -86,7 +86,7 @@ public final class DeviceListViewModel: ObservableObject {
             self.sortOrder = savedOrder
         }
 
-        setupBonjourBindings()
+        setupBonjourBindings(autoStart: enableBonjourDiscovery)
         setupSyncBindings()
     }
 
@@ -100,7 +100,7 @@ public final class DeviceListViewModel: ObservableObject {
             .store(in: &cancellables)
     }
 
-    private func setupBonjourBindings() {
+    private func setupBonjourBindings(autoStart: Bool) {
         bonjourService.$discoveredMacs
             .removeDuplicates()
             .receive(on: DispatchQueue.main)
@@ -119,8 +119,9 @@ public final class DeviceListViewModel: ObservableObject {
             }
             .store(in: &cancellables)
 
-        // Start local network discovery
-        bonjourService.startDiscovery()
+        if autoStart {
+            bonjourService.startDiscovery()
+        }
     }
 
     public var normalizedSearchQuery: String {

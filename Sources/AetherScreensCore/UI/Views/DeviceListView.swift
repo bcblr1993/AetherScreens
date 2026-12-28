@@ -59,9 +59,9 @@ public enum DeviceCategory: String, CaseIterable, Identifiable, Sendable {
 
     public var id: String { rawValue }
 
-    /// Streamlined 3-item primary navigation matching the Jump Desktop minimalist sidebar.
+    /// Streamlined 2-item manual-only primary navigation (All Computers + Recent Connections; no auto-discovered Bonjour section).
     public static var sidebarPrimaryCategories: [DeviceCategory] {
-        [.all, .recent, .nearby]
+        [.all, .recent]
     }
 
     public var icon: String {
@@ -402,7 +402,7 @@ public struct DeviceListView: View {
                         }
                     }
 
-                    // 1. VIEW Section (All Computers / Recent / Bonjour)
+                    // 1. VIEW Section (All Computers / Recent Connections)
                     VStack(alignment: .leading, spacing: 4) {
                         Text(AppLocalization.string("View").uppercased())
                             .font(.system(size: 10.5, weight: .semibold))
@@ -733,113 +733,108 @@ public struct DeviceListView: View {
                         .padding(.horizontal, 20)
                     }
 
-                    // Dedicated Bonjour View (ONLY when user explicitly clicks 'Nearby (Bonjour)' in Sidebar)
-                    if selectedCategory == .nearby && viewModel.selectedTag == nil {
-                        bonjourDedicatedView
+                    let devices = displayedDevices
+                    if devices.isEmpty {
+                        emptyStateView
                     } else {
-                        let devices = displayedDevices
-                        if devices.isEmpty {
-                            emptyStateView
-                        } else {
-                            Group {
-                                if isListLayout {
-                                    VStack(spacing: 0) {
-                                        ForEach(Array(devices.enumerated()), id: \.element.id) { idx, device in
-                                            DeviceListRowView(
-                                                device: device,
-                                                tokens: tokens,
-                                                latencyMs: viewModel.lastProbeLatencyMs[device.id],
-                                                isActiveSession: isDeviceLive(device),
-                                                isSelected: selectedDeviceID == device.id,
-                                                showTopDivider: idx > 0,
-                                                onSelect: { selectedDeviceID = device.id },
-                                                onConnect: {
-                                                    selectedDeviceID = device.id
-                                                    openSession(for: device)
-                                                },
-                                                onObserve: { openSession(for: device, observeOnly: true) },
-                                                onWake: (device.macAddress?.isEmpty == false) ? { viewModel.wakeDevice(device) } : nil,
-                                                onEdit: { editingDevice = device }
-                                            )
-                                            .contextMenu { deviceContextMenu(for: device) }
-                                        }
+                        Group {
+                            if isListLayout {
+                                VStack(spacing: 0) {
+                                    ForEach(Array(devices.enumerated()), id: \.element.id) { idx, device in
+                                        DeviceListRowView(
+                                            device: device,
+                                            tokens: tokens,
+                                            latencyMs: viewModel.lastProbeLatencyMs[device.id],
+                                            isActiveSession: isDeviceLive(device),
+                                            isSelected: selectedDeviceID == device.id,
+                                            showTopDivider: idx > 0,
+                                            onSelect: { selectedDeviceID = device.id },
+                                            onConnect: {
+                                                selectedDeviceID = device.id
+                                                openSession(for: device)
+                                            },
+                                            onObserve: { openSession(for: device, observeOnly: true) },
+                                            onWake: (device.macAddress?.isEmpty == false) ? { viewModel.wakeDevice(device) } : nil,
+                                            onEdit: { editingDevice = device }
+                                        )
+                                        .contextMenu { deviceContextMenu(for: device) }
                                     }
-                                    .background(tokens.panelColor.opacity(0.88), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                            .strokeBorder(tokens.panelBorderColor, lineWidth: 0.9)
-                                    )
-                                    .padding(.horizontal, 20)
-                                } else {
-                                    LazyVGrid(columns: columns, spacing: 16) {
-                                        ForEach(devices) { device in
-                                            DeviceCardView(
-                                                device: device,
-                                                latencyMs: viewModel.lastProbeLatencyMs[device.id],
-                                                isActiveSession: isDeviceLive(device),
-                                                isSelected: selectedDeviceID == device.id,
-                                                onConnect: {
-                                                    selectedDeviceID = device.id
-                                                    openSession(for: device)
-                                                },
-                                                onSelect: { selectedDeviceID = device.id },
-                                                onObserve: { openSession(for: device, observeOnly: true) },
-                                                onEdit: { editingDevice = device },
-                                                onWake: { viewModel.wakeDevice(device) },
-                                                onDelete: { pendingDeletion = device }
-                                            )
-                                            .transition(.opacity.combined(with: .scale(scale: 0.98)))
-                                            .contextMenu { deviceContextMenu(for: device) }
-                                        }
+                                }
+                                .background(tokens.panelColor.opacity(0.88), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                        .strokeBorder(tokens.panelBorderColor, lineWidth: 0.9)
+                                )
+                                .padding(.horizontal, 20)
+                            } else {
+                                LazyVGrid(columns: columns, spacing: 16) {
+                                    ForEach(devices) { device in
+                                        DeviceCardView(
+                                            device: device,
+                                            latencyMs: viewModel.lastProbeLatencyMs[device.id],
+                                            isActiveSession: isDeviceLive(device),
+                                            isSelected: selectedDeviceID == device.id,
+                                            onConnect: {
+                                                selectedDeviceID = device.id
+                                                openSession(for: device)
+                                            },
+                                            onSelect: { selectedDeviceID = device.id },
+                                            onObserve: { openSession(for: device, observeOnly: true) },
+                                            onEdit: { editingDevice = device },
+                                            onWake: { viewModel.wakeDevice(device) },
+                                            onDelete: { pendingDeletion = device }
+                                        )
+                                        .transition(.opacity.combined(with: .scale(scale: 0.98)))
+                                        .contextMenu { deviceContextMenu(for: device) }
                                     }
-                                    .padding(.horizontal, 20)
                                 }
+                                .padding(.horizontal, 20)
                             }
-                            .animation(libraryTransitionAnimation, value: selectedCategory)
-                            .animation(libraryTransitionAnimation, value: viewModel.selectedTag)
-                            .animation(libraryTransitionAnimation, value: viewModel.devices.map(\.id))
-                            #if os(macOS)
-                            .focusable()
-                            .focusEffectDisabled()
-                            .onKeyPress(.leftArrow) {
-                                moveKeyboardSelection(.left, in: devices)
-                                return .handled
-                            }
-                            .onKeyPress(.rightArrow) {
-                                moveKeyboardSelection(.right, in: devices)
-                                return .handled
-                            }
-                            .onKeyPress(.upArrow) {
-                                moveKeyboardSelection(.up, in: devices)
-                                return .handled
-                            }
-                            .onKeyPress(.downArrow) {
-                                moveKeyboardSelection(.down, in: devices)
-                                return .handled
-                            }
-                            .onKeyPress(.return) {
-                                guard let id = selectedDeviceID,
-                                      let target = devices.first(where: { $0.id == id }) else {
-                                    return .ignored
-                                }
-                                openSession(for: target)
-                                return .handled
-                            }
-                            .onKeyPress(.escape) {
-                                guard selectedDeviceID != nil else { return .ignored }
-                                selectedDeviceID = nil
-                                return .handled
-                            }
-                            .onKeyPress(keys: [.delete, .deleteForward]) { _ in
-                                guard let id = selectedDeviceID,
-                                      let target = devices.first(where: { $0.id == id }) else {
-                                    return .ignored
-                                }
-                                pendingDeletion = target
-                                return .handled
-                            }
-                            #endif
                         }
+                        .animation(libraryTransitionAnimation, value: selectedCategory)
+                        .animation(libraryTransitionAnimation, value: viewModel.selectedTag)
+                        .animation(libraryTransitionAnimation, value: viewModel.devices.map(\.id))
+                        #if os(macOS)
+                        .focusable()
+                        .focusEffectDisabled()
+                        .onKeyPress(.leftArrow) {
+                            moveKeyboardSelection(.left, in: devices)
+                            return .handled
+                        }
+                        .onKeyPress(.rightArrow) {
+                            moveKeyboardSelection(.right, in: devices)
+                            return .handled
+                        }
+                        .onKeyPress(.upArrow) {
+                            moveKeyboardSelection(.up, in: devices)
+                            return .handled
+                        }
+                        .onKeyPress(.downArrow) {
+                            moveKeyboardSelection(.down, in: devices)
+                            return .handled
+                        }
+                        .onKeyPress(.return) {
+                            guard let id = selectedDeviceID,
+                                  let target = devices.first(where: { $0.id == id }) else {
+                                return .ignored
+                            }
+                            openSession(for: target)
+                            return .handled
+                        }
+                        .onKeyPress(.escape) {
+                            guard selectedDeviceID != nil else { return .ignored }
+                            selectedDeviceID = nil
+                            return .handled
+                        }
+                        .onKeyPress(keys: [.delete, .deleteForward]) { _ in
+                            guard let id = selectedDeviceID,
+                                  let target = devices.first(where: { $0.id == id }) else {
+                                return .ignored
+                            }
+                            pendingDeletion = target
+                            return .handled
+                        }
+                        #endif
                     }
                 }
                 .padding(.vertical, 18)
@@ -1075,94 +1070,6 @@ public struct DeviceListView: View {
         }
     }
     #endif
-
-    // MARK: - Dedicated Bonjour Discovery View (Never Pollutes 'All Computers')
-
-    private var bonjourDedicatedView: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text(AppLocalization.string("Automatically discovered Macs on your local network"))
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(tokens.inkMutedColor)
-                Spacer()
-                Text(AppLocalization.format("%d discovered", viewModel.filteredNearbyMacs.count))
-                    .font(.system(size: 12, weight: .medium, design: .monospaced))
-                    .monospacedDigit()
-                    .foregroundStyle(tokens.inkMutedColor)
-            }
-
-            if viewModel.filteredNearbyMacs.isEmpty {
-                VStack(spacing: 12) {
-                    Image(systemName: "dot.radiowaves.left.and.right")
-                        .font(.system(size: 28, weight: .light))
-                        .foregroundStyle(tokens.inkMutedColor)
-                    Text(AppLocalization.string("No nearby Macs discovered yet"))
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(tokens.inkPrimaryColor)
-                    Text(AppLocalization.string("Turn on Screen Sharing in macOS System Settings > General > Sharing on target Macs."))
-                        .font(.system(size: 12.5))
-                        .foregroundStyle(tokens.inkMutedColor)
-                        .multilineTextAlignment(.center)
-                }
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 48)
-            } else {
-                VStack(spacing: 0) {
-                    ForEach(Array(viewModel.filteredNearbyMacs.enumerated()), id: \.element.id) { idx, discovered in
-                        let isSaved = viewModel.isDiscoveredMacSaved(discovered)
-                        HStack(spacing: 12) {
-                            AetherOSEmblemView(deviceType: .mac, tokens: tokens, size: 22)
-                                .frame(width: 34, height: 34)
-                                .background(tokens.stageColor, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(tokens.panelBorderColor, lineWidth: 0.75))
-
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(discovered.name)
-                                    .font(.system(size: 13, weight: .semibold))
-                                    .foregroundStyle(tokens.inkPrimaryColor)
-                                    .lineLimit(1)
-                                Text(discovered.displayAddress)
-                                    .font(.system(size: 11.5, design: .monospaced))
-                                    .monospacedDigit()
-                                    .foregroundStyle(tokens.inkMutedColor)
-                                    .lineLimit(1)
-                            }
-
-                            Spacer()
-
-                            Button {
-                                viewModel.addDiscoveredMac(discovered)
-                            } label: {
-                                Text(AppLocalization.string("Connect"))
-                            }
-                            .buttonStyle(AetherSecondaryCapsuleButtonStyle(tokens: tokens))
-
-                            Button {
-                                _ = viewModel.saveDiscoveredMac(discovered)
-                            } label: {
-                                Text(AppLocalization.string(isSaved ? "Saved" : "Save Computer"))
-                            }
-                            .buttonStyle(AetherPrimaryCapsuleButtonStyle(tokens: tokens))
-                            .disabled(isSaved)
-                        }
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 11)
-                        .overlay(alignment: .top) {
-                            if idx > 0 {
-                                Rectangle().fill(tokens.panelBorderColor).frame(height: 0.75)
-                            }
-                        }
-                    }
-                }
-                .background(tokens.panelColor.opacity(0.88), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .strokeBorder(tokens.panelBorderColor, lineWidth: 0.9)
-                )
-            }
-        }
-        .padding(.horizontal, 20)
-    }
 
     private var libraryTransitionAnimation: Animation? {
         guard !reduceMotion, viewModel.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }

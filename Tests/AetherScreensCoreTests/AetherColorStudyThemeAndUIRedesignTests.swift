@@ -159,7 +159,7 @@ final class AetherColorStudyThemeAndUIRedesignTests: XCTestCase {
     }
 
     func testJumpSidebarPrimaryCategoriesAndBilingualLocalization() {
-        XCTAssertEqual(DeviceCategory.sidebarPrimaryCategories, [.all, .recent, .nearby])
+        XCTAssertEqual(DeviceCategory.sidebarPrimaryCategories, [.all, .recent])
 
         let recentDev = RemoteDevice(name: "Recent Win", host: "10.8.5.1", port: 3389, deviceType: .windows, remoteProtocol: .rdp, lastConnected: Date())
         let neverDev = RemoteDevice(name: "Fresh Win", host: "10.8.5.2", port: 3389, deviceType: .windows, remoteProtocol: .rdp, lastConnected: nil)
