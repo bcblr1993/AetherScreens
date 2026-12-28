@@ -466,6 +466,10 @@ public final class SessionViewModel: ObservableObject, Identifiable {
             let generation = self.callbackGeneration.capture()
             Task { @MainActor [weak self] in
                 guard let self, self.callbackGeneration.matches(generation) else { return }
+                let fbSize = CGSize(width: self.client.framebuffer.width, height: self.client.framebuffer.height)
+                if fbSize.width > 0, fbSize.height > 0, self.remoteDesktopSize != fbSize {
+                    self.remoteDesktopSize = fbSize
+                }
                 if let layout { self.multiDisplayManager.updateFromLayout(layout) }
                 else { self.multiDisplayManager.reset(width: self.client.framebuffer.width, height: self.client.framebuffer.height) }
                 self.applyDisplaySelection()

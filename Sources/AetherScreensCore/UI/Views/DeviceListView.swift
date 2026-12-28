@@ -381,6 +381,10 @@ public struct DeviceListView: View {
 
     private var sidebarContent: some View {
         VStack(spacing: 0) {
+            // Anchor below the hidden-titlebar traffic lights so NSScrollView starts below the safe-area edge
+            // and AppKit's NSSplitViewController never injects a mismatched 38pt contentInset.
+            Color.clear.frame(height: 1)
+
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     // Active Sessions quick focus (only when at least 1 session is running)
@@ -536,7 +540,8 @@ public struct DeviceListView: View {
                     }
                 }
                 .padding(.horizontal, 8)
-                .padding(.vertical, 12)
+                .padding(.vertical, 10)
+                .background(SidebarScrollViewInsetNormalizer().frame(width: 0, height: 0))
             }
 
             // 3. Bottom Tag Filter & Quick Appearance Entry (Jump Desktop Style Footer)
@@ -558,6 +563,7 @@ public struct DeviceListView: View {
                                 RoundedRectangle(cornerRadius: 6, style: .continuous)
                                     .strokeBorder(tokens.panelBorderColor, lineWidth: 0.75)
                             )
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .help(AppLocalization.string("Bulk Tag Computers…"))
@@ -649,6 +655,7 @@ public struct DeviceListView: View {
                                     .font(.system(size: 11, weight: .semibold))
                                     .foregroundStyle(tokens.inkMutedColor)
                                     .frame(width: 26, height: 26)
+                                    .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
                             .accessibilityLabel(AppLocalization.string("Dismiss"))
@@ -675,6 +682,7 @@ public struct DeviceListView: View {
                                     .font(.system(size: 11, weight: .semibold))
                                     .foregroundStyle(tokens.inkMutedColor)
                                     .frame(width: 26, height: 26)
+                                    .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
                             .accessibilityLabel(AppLocalization.string("Dismiss"))
@@ -713,6 +721,7 @@ public struct DeviceListView: View {
                                     .font(.system(size: 11, weight: .semibold))
                                     .foregroundStyle(tokens.inkMutedColor)
                                     .frame(width: 26, height: 26)
+                                    .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
                             .accessibilityLabel(AppLocalization.string("Dismiss"))
@@ -1591,6 +1600,7 @@ private struct DeviceListRowView: View {
                     .font(.system(size: 11.5, weight: .medium))
                     .foregroundStyle(tokens.inkMutedColor)
                     .frame(width: 28, height: 28)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .help(AppLocalization.string("Edit Computer..."))

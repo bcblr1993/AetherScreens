@@ -234,19 +234,20 @@ public struct DeviceCardView: View {
                         }
                     }
                 } label: {
-                    Image(systemName: "ellipsis")
-                        .font(.system(size: 11, weight: .semibold))
+                    Image(nsImage: AetherMacMenuIcon.image(symbol: "ellipsis", width: 26, height: 22, pointSize: 11, weight: .semibold))
                         .foregroundStyle(tokens.inkPrimaryColor)
-                        .frame(width: 24, height: 22)
-                        .background(tokens.panelColor.opacity(0.92), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .strokeBorder(tokens.chipBorderColor, lineWidth: 0.75)
-                        )
+                        .frame(width: 26, height: 22)
                 }
                 .menuStyle(.borderlessButton)
                 .menuIndicator(.hidden)
+                .tint(tokens.inkPrimaryColor)
                 .fixedSize()
+                .background(tokens.panelColor.opacity(0.92), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .strokeBorder(tokens.chipBorderColor, lineWidth: 0.75)
+                )
+                .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                 .padding(8)
                 .accessibilityLabel(AppLocalization.string("More Actions"))
             }

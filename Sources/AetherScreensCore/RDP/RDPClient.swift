@@ -623,7 +623,7 @@ public final class RDPClient: @unchecked Sendable {
                     }
 
                     for y in 0..<height {
-                        // MS-RDPBCGR 2.2.9.1.1.4.4 pointer bitmaps are stored bottom-up.
+                        // MS-RDPBCGR 2.2.9.1.1.4.4 / 2.2.9.1.1.4.5 TS_COLORPOINTERATTRIBUTE bitmaps are bottom-up.
                         let srcRow = height - 1 - y
                         let xorRow = xorBase.advanced(by: srcRow * xorStride)
                         let andRow = andBase.advanced(by: srcRow * andStride)

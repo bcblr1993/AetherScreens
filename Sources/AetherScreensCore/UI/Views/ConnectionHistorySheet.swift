@@ -49,6 +49,7 @@ public struct ConnectionHistorySheet: View {
                         .frame(width: 26, height: 26)
                         .background(tokens.stageColor, in: Circle())
                         .overlay(Circle().strokeBorder(tokens.panelBorderColor, lineWidth: 0.8))
+                        .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(AppLocalization.string("Close"))

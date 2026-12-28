@@ -116,6 +116,7 @@ struct FileTransferProgressView: View {
                         RoundedRectangle(cornerRadius: 12, style: .continuous)
                             .strokeBorder(tokens.panelBorderColor, lineWidth: 0.85)
                     )
+                    .aetherHUDHitShield()
                     .shadow(color: .black.opacity(0.18), radius: 10, x: 0, y: 4)
                     .id(job.id)
                     .transition(.opacity)

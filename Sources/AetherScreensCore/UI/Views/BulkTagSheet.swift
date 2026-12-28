@@ -40,6 +40,7 @@ public struct BulkTagSheet: View {
                         .frame(width: 26, height: 26)
                         .background(tokens.stageColor, in: Circle())
                         .overlay(Circle().strokeBorder(tokens.panelBorderColor, lineWidth: 0.8))
+                        .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(AppLocalization.string("Close"))
@@ -82,6 +83,7 @@ public struct BulkTagSheet: View {
                                         .overlay(
                                             Capsule().strokeBorder(isSelected ? Color.clear : tokens.chipBorderColor, lineWidth: 0.8)
                                         )
+                                        .contentShape(Capsule())
                                 }
                                 .buttonStyle(.plain)
                             }

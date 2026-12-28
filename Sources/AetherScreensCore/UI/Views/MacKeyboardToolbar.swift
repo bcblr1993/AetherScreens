@@ -109,7 +109,10 @@ public struct MacKeyboardToolbar: View {
                         showingCustomization = true
                     } label: {
                         Image(systemName: "slider.horizontal.3")
-                            .padding(8)
+                            .font(.system(size: 12, weight: .semibold))
+                            .frame(minWidth: buttonHeight, minHeight: buttonHeight)
+                            .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .contentShape(Rectangle())
                     }
                     .accessibilityLabel(AppLocalization.string("Customize Keyboard Toolbar"))
                     .help(AppLocalization.string("Customize Keyboard Toolbar"))
@@ -127,6 +130,7 @@ public struct MacKeyboardToolbar: View {
         .background {
             if !usesSideDock { Rectangle().fill(.regularMaterial) }
         }
+        .aetherHUDHitShield()
         .environment(\.keyboardButtonHeight, buttonHeight)
         .environment(\.toolbarKeyRepeat, viewModel.keyboardConfiguration.keyRepeat)
         .environment(\.toolbarRepeatEnabled, !isCollapsed && viewModel.isKeyboardVisible && !viewModel.isObserveOnly && viewModel.sessionState == .connected)
@@ -191,12 +195,18 @@ public struct MacKeyboardToolbar: View {
                     else { Label(AppLocalization.string("Actions"), systemImage: "command") }
                 }
                     .font(.system(size: 12, weight: .semibold))
-                    .padding(.horizontal, 10).frame(minHeight: buttonHeight)
-                    .background(Color.accentColor.opacity(0.15), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .padding(.horizontal, 10)
+                    .frame(minHeight: buttonHeight)
             }
             #if os(macOS)
             .menuStyle(.borderlessButton)
             .fixedSize()
+            .frame(minHeight: buttonHeight)
+            .padding(.horizontal, 8)
+            .background(Color.accentColor.opacity(0.15), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            #else
+            .background(Color.accentColor.opacity(0.15), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             #endif
             .accessibilityLabel(AppLocalization.string("Actions"))
         case .command: ModifierKeyButton(symbol: "⌘", label: "Cmd", state: viewModel.cmdState, compact: usesSideDock) { viewModel.cycleCmd() }

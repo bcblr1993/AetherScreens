@@ -30,20 +30,77 @@ public final class MacNativeInputView: NSView, NSTextInputClient {
     }
     var cursorSubscription: AnyCancellable?
     private var windowFocusSubscription: AnyCancellable?
+    private var currentCursorShape: RFBRemoteCursor?
+    private var lastBuiltCursorScale: CGFloat = 1.0
     private(set) var remoteCursor: NSCursor = .arrow
 
+    static func cursorPointScale(
+        cursorSize: CGSize,
+        canvasBounds: CGSize,
+        remoteSize: CGSize,
+        backingScaleFactor: CGFloat
+    ) -> CGFloat {
+        guard cursorSize.width > 0, cursorSize.height > 0 else { return 1.0 }
+        // Standard 1x cursors (<= 36px) are already at logical point resolution;
+        // HiDPI 1.5x/2x remote cursor bitmaps (> 36px) scale down proportionally on downscaled canvases.
+        guard max(cursorSize.width, cursorSize.height) > 36 else {
+            return 1.0
+        }
+        let safeBacking = max(1.0, backingScaleFactor)
+        let hasCanvasMapping = canvasBounds.width > 0 && canvasBounds.height > 0
+            && remoteSize.width > 0 && remoteSize.height > 0
+        let canvasScale = hasCanvasMapping
+            ? min(canvasBounds.width / remoteSize.width, canvasBounds.height / remoteSize.height)
+            : (1.0 / safeBacking)
+        let minScale = 1.0 / safeBacking
+        return min(1.0, max(minScale, canvasScale))
+    }
+
     func setRemoteCursor(_ shape: RFBRemoteCursor?) {
-        if let shape {
+        currentCursorShape = shape
+        rebuildRemoteCursor(force: true)
+    }
+
+    private func rebuildRemoteCursor(force: Bool) {
+        if let shape = currentCursorShape {
             if let image = shape.makeCGImage() {
-                remoteCursor = NSCursor(image: NSImage(cgImage: image,
-                    size: NSSize(width: shape.width, height: shape.height)),
-                    hotSpot: NSPoint(x: shape.hotspotX, y: shape.hotspotY))
+                let backing = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
+                let scale = Self.cursorPointScale(
+                    cursorSize: CGSize(width: shape.width, height: shape.height),
+                    canvasBounds: bounds.size,
+                    remoteSize: remoteSize,
+                    backingScaleFactor: backing
+                )
+                if !force, abs(scale - lastBuiltCursorScale) <= 0.001 {
+                    return
+                }
+                lastBuiltCursorScale = scale
+                let pointSize = NSSize(
+                    width: max(1, CGFloat(shape.width) * scale),
+                    height: max(1, CGFloat(shape.height) * scale)
+                )
+                let scaledHotSpot = NSPoint(
+                    x: min(max(0, CGFloat(shape.hotspotX) * scale), max(0, pointSize.width - 0.01)),
+                    y: min(max(0, CGFloat(shape.hotspotY) * scale), max(0, pointSize.height - 0.01))
+                )
+                remoteCursor = NSCursor(
+                    image: NSImage(cgImage: image, size: pointSize),
+                    hotSpot: scaledHotSpot
+                )
             } else if shape.isHidden {
+                guard force else { return }
+                lastBuiltCursorScale = 1.0
                 remoteCursor = NSCursor(image: NSImage(size: NSSize(width: 1, height: 1)), hotSpot: .zero)
             } else {
+                guard force else { return }
+                lastBuiltCursorScale = 1.0
                 remoteCursor = .arrow
             }
-        } else { remoteCursor = .arrow }
+        } else {
+            guard force else { return }
+            lastBuiltCursorScale = 1.0
+            remoteCursor = .arrow
+        }
         window?.invalidateCursorRects(for: self)
     }
 
@@ -74,7 +131,28 @@ public final class MacNativeInputView: NSView, NSTextInputClient {
     private var pendingViewportPan: CGSize = .zero
     private var remotePointerPosition: (x: UInt16, y: UInt16)?
     private var remoteButtons: RFBConstants.ButtonMask = []
-    public var remoteSize: CGSize = CGSize(width: 1920, height: 1080)
+    public var remoteSize: CGSize = CGSize(width: 1920, height: 1080) {
+        didSet {
+            if oldValue != remoteSize, currentCursorShape != nil {
+                rebuildRemoteCursor(force: false)
+            }
+        }
+    }
+
+    public override func setFrameSize(_ newSize: NSSize) {
+        let oldSize = frame.size
+        super.setFrameSize(newSize)
+        if oldSize != newSize, currentCursorShape != nil {
+            rebuildRemoteCursor(force: false)
+        }
+    }
+
+    func isOccludedByOverlay(at windowPoint: NSPoint) -> Bool {
+        guard let contentView = window?.contentView else { return false }
+        let contentPoint = contentView.convert(windowPoint, from: nil)
+        guard let hit = contentView.hitTest(contentPoint) else { return false }
+        return hit !== self && !hit.isDescendant(of: self)
+    }
 
     private var trackingArea: NSTrackingArea?
     private var scrollAccumulator = ScrollWheelAccumulator()
@@ -252,7 +330,7 @@ public final class MacNativeInputView: NSView, NSTextInputClient {
     }
 
     public override func mouseMoved(with event: NSEvent) {
-        guard !isPanning else { return }
+        guard !isPanning, !isOccludedByOverlay(at: event.locationInWindow) else { return }
         sendPointer(with: event)
     }
 
@@ -329,7 +407,7 @@ public final class MacNativeInputView: NSView, NSTextInputClient {
     }
 
     public override func scrollWheel(with event: NSEvent) {
-        guard !isPanning else { return }
+        guard !isPanning, !isOccludedByOverlay(at: event.locationInWindow) else { return }
         if event.phase.contains(.began) || event.phase.contains(.cancelled) {
             scrollAccumulator = ScrollWheelAccumulator()
         }

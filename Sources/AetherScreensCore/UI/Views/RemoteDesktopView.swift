@@ -246,6 +246,7 @@ public struct RemoteDesktopView: View {
                     }
                     .padding(12)
                     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+                    .aetherHUDHitShield()
                     .accessibilityIdentifier("password-save-notice")
                 }
 
@@ -510,6 +511,7 @@ public struct RemoteDesktopView: View {
                         RoundedRectangle(cornerRadius: 14, style: .continuous)
                             .strokeBorder(darkTokens.chipBorderColor, lineWidth: 0.85)
                     )
+                    .aetherHUDHitShield()
                     .shadow(color: .black.opacity(0.32), radius: 10, y: 4)
                     .padding(.horizontal, 12)
                     .padding(.top, 60)
@@ -635,6 +637,7 @@ public struct RemoteDesktopView: View {
         }
         .padding(10)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+        .aetherHUDHitShield()
         .shadow(color: .black.opacity(0.1), radius: 4, x: 0, y: 2)
         .accessibilityIdentifier("file-upload-notice")
     }
@@ -702,6 +705,7 @@ public struct RemoteDesktopView: View {
             RoundedRectangle(cornerRadius: 14)
                 .strokeBorder(Color.accentColor.opacity(0.35), lineWidth: 1)
         )
+        .aetherHUDHitShield()
         .shadow(color: .black.opacity(0.12), radius: 6, x: 0, y: 2)
         .accessibilityIdentifier("downloaded-remote-files-pill")
     }
@@ -885,6 +889,9 @@ public struct RemoteDesktopView: View {
                     #if canImport(UIKit)
                     .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
+                    #else
+                    .frame(width: 34, height: 34)
+                    .contentShape(Rectangle())
                     #endif
             }
             .accessibilityLabel(AppLocalization.string("Disconnect"))
@@ -964,23 +971,31 @@ public struct RemoteDesktopView: View {
                     Toggle(AppLocalization.string("Use Ctrl+C / Ctrl+V on Mac"), isOn: $sessionPrefs.mapCtrlCopyPasteOnMac)
                 }
             } label: {
-                controlIcon("arrow.up.arrow.down")
+                macMenuControlIcon("arrow.up.arrow.down")
             }
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
             .tint(.white)
             .fixedSize()
+            .frame(width: 34, height: 34)
+            .contentShape(Rectangle())
             .help(AppLocalization.string("File Transfer & Clipboard Sync"))
             .accessibilityLabel(AppLocalization.string("File Transfer & Clipboard Sync"))
 
-            quickActionsMenu
-                .labelStyle(.iconOnly)
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .tint(.white)
-                .fixedSize()
-                .frame(width: 34, height: 34)
-                .help(AppLocalization.string("Quick Actions"))
+            Menu {
+                quickActionsMenuContent
+            } label: {
+                macMenuControlIcon("bolt.fill")
+            }
+            .disabled(viewModel.isObserveOnly)
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .tint(.white)
+            .fixedSize()
+            .frame(width: 34, height: 34)
+            .contentShape(Rectangle())
+            .help(AppLocalization.string("Quick Actions"))
+            .accessibilityLabel(AppLocalization.string("Quick Actions"))
 
             Menu {
                 ForEach(displayManager.availableDisplays) { display in
@@ -1035,12 +1050,14 @@ public struct RemoteDesktopView: View {
                     Label(AppLocalization.string("Fit Window to Aspect Ratio"), systemImage: "aspectratio")
                 }
             } label: {
-                controlIcon(displayManager.selectedDisplayId == 0 ? "display.2" : "display")
+                macMenuControlIcon(displayManager.selectedDisplayId == 0 ? "display.2" : "display")
             }
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
             .tint(.white)
             .fixedSize()
+            .frame(width: 34, height: 34)
+            .contentShape(Rectangle())
             .help(AppLocalization.string("Switch Remote Display"))
             .accessibilityLabel(AppLocalization.string("Switch Remote Display"))
 
@@ -1218,7 +1235,11 @@ public struct RemoteDesktopView: View {
                     Label(AppLocalization.string("Reconnect"), systemImage: "arrow.clockwise")
                 }
             } label: {
+                #if os(macOS)
+                macMenuControlIcon("ellipsis")
+                #else
                 controlIcon("ellipsis")
+                #endif
             }
             #if os(macOS)
             .menuStyle(.borderlessButton)
@@ -1226,6 +1247,8 @@ public struct RemoteDesktopView: View {
             .menuIndicator(.hidden)
             .tint(.white)
             .fixedSize()
+            .frame(width: 34, height: 34)
+            .contentShape(Rectangle())
             #endif
             .accessibilityLabel(AppLocalization.string("Session Options"))
 
@@ -1258,6 +1281,8 @@ public struct RemoteDesktopView: View {
         .overlay {
             Capsule().strokeBorder(hudTokens.chipBorderColor.opacity(0.75), lineWidth: 0.85)
         }
+        .contentShape(Capsule())
+        .aetherHUDHitShield()
         .shadow(color: .black.opacity(0.36), radius: 16, y: 5)
         .frame(maxWidth: 920)
         .padding(.horizontal, 12)
@@ -1292,12 +1317,19 @@ public struct RemoteDesktopView: View {
             }
             .foregroundStyle(fg)
             .padding(.horizontal, observing ? 10 : 0)
-            .frame(minWidth: 32, minHeight: 32)
+            .frame(minWidth: 34, minHeight: 34)
             .background(bg, in: Capsule())
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .help(AppLocalization.string(observing ? "Switch to Control Mode" : "Switch to Observe Only Mode"))
         .accessibilityLabel(AppLocalization.string("Observe Only"))
+    }
+
+    private func macMenuControlIcon(_ symbol: String) -> some View {
+        Image(nsImage: AetherMacMenuIcon.image(symbol: symbol, width: 34, height: 34, pointSize: 13, weight: .semibold))
+            .frame(width: 34, height: 34)
+            .contentShape(Rectangle())
     }
     #endif
 
@@ -1330,12 +1362,21 @@ public struct RemoteDesktopView: View {
     @ViewBuilder
     private var quickActionsMenu: some View {
         Menu {
-            Button {
-                viewModel.typeSavedPassword(appendReturn: true)
-            } label: {
-                Label(AppLocalization.string("Type Saved Password & Return"), systemImage: "key.fill")
-            }
-            .disabled(!viewModel.canTypeSavedPassword)
+            quickActionsMenuContent
+        } label: {
+            Label(AppLocalization.string("Quick Actions"), systemImage: "bolt.fill")
+        }
+        .disabled(viewModel.isObserveOnly)
+    }
+
+    @ViewBuilder
+    private var quickActionsMenuContent: some View {
+        Button {
+            viewModel.typeSavedPassword(appendReturn: true)
+        } label: {
+            Label(AppLocalization.string("Type Saved Password & Return"), systemImage: "key.fill")
+        }
+        .disabled(!viewModel.canTypeSavedPassword)
 
             Button {
                 viewModel.typeSavedPassword(appendReturn: false)
@@ -1441,10 +1482,6 @@ public struct RemoteDesktopView: View {
                     Label(AppLocalization.string("Manage Quick Snippets…"), systemImage: "slider.horizontal.3")
                 }
             }
-        } label: {
-            Label(AppLocalization.string("Quick Actions"), systemImage: "bolt.fill")
-        }
-        .disabled(viewModel.isObserveOnly)
     }
 }
 
@@ -1482,6 +1519,7 @@ struct SeamlessReconnectPillView: View {
             RoundedRectangle(cornerRadius: 22, style: .continuous)
                 .strokeBorder(darkTokens.chipBorderColor, lineWidth: 0.85)
         )
+        .aetherHUDHitShield()
         .shadow(color: .black.opacity(0.35), radius: 12, y: 4)
         .accessibilityIdentifier("seamless-reconnect-pill")
     }
