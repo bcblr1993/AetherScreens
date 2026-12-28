@@ -30,6 +30,10 @@ public final class RFBClient: @unchecked Sendable {
         }
     }
 
+    func simulateStateForTesting(_ newState: State) {
+        state = newState
+    }
+
     // Callbacks
     public var onStateChanged: (@Sendable (State) -> Void)?
     public var onFrameUpdated: (@Sendable () -> Void)?

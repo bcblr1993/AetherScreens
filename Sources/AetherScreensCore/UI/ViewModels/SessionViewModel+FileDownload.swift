@@ -35,6 +35,31 @@ extension SessionViewModel {
         }
     }
 
+    public var canPullRemoteClipboardFiles: Bool {
+        guard isForegroundSession, !isObserveOnly, !pendingRemoteClipboardFileNames.isEmpty else { return false }
+        if isRDP {
+            return sessionState == .connected
+        }
+        return client.fileCopyTransportGeneration != nil && !fileDownloadCoordinator.isBusy
+    }
+
+    /// Explicitly pulls files currently copied on the remote computer (`Ctrl+C` / `⌘C`) onto the local Mac.
+    @discardableResult
+    public func pullRemoteClipboardFilesToLocal() -> Bool {
+        guard canPullRemoteClipboardFiles else { return false }
+        if isRDP {
+            guard let rdp = rdpClient, rdp.downloadAdvertisedRemoteFiles() else { return false }
+            pendingRemoteClipboardFileNames = []
+            return true
+        }
+        let paths = pendingRemoteMacClipboardPaths
+        guard !paths.isEmpty else { return false }
+        lastSyncedRemoteFilePaths = nil
+        pendingRemoteClipboardFileNames = []
+        handleRemoteMacClipboardFiles(paths)
+        return true
+    }
+
     func handleRemoteMacClipboardFiles(_ paths: [String]) {
         guard !isRDP, !paths.isEmpty, paths != lastSyncedRemoteFilePaths else { return }
         let validPaths = paths.filter { $0.hasPrefix("/") && !$0.utf8.contains(0) && Data($0.utf8).count < 200 }

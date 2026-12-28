@@ -42,6 +42,18 @@ public final class RDPClient: @unchecked Sendable {
         onClipboardFilesReceived?(urls)
     }
 
+    /// Simulates Windows CLIPRDR delivering `FileGroupDescriptorW` metadata after a remote file copy (`Ctrl+C`).
+    public func simulateRemoteFileGroupDescriptorForTesting(_ descriptors: [RDPClipboardFileDescriptorW]) {
+        inputLock.lock()
+        latestRemoteFileDescriptors = descriptors
+        let shouldAutoDownload = autoDownloadRemoteFiles
+        inputLock.unlock()
+        onRemoteClipboardFilesAvailable?(descriptors)
+        if shouldAutoDownload {
+            _ = downloadAdvertisedRemoteFiles()
+        }
+    }
+
     // Callbacks
     public var onStateChanged: (@Sendable (State) -> Void)?
     public var onFrameUpdated: (@Sendable () -> Void)?
@@ -49,7 +61,11 @@ public final class RDPClient: @unchecked Sendable {
     public var onClipboardReceived: (@Sendable (String) -> Void)?
     public var onClipboardFilesReceived: (@Sendable ([URL]) -> Void)?
     public var onClipboardFilesDownloadFailed: (@Sendable () -> Void)?
+    public var onRemoteClipboardFilesAvailable: (@Sendable ([RDPClipboardFileDescriptorW]) -> Void)?
     public var onRemoteFilesAdvertised: (@Sendable ([RDPClipboardFileDescriptorW]) -> Void)?
+    /// Controls whether incoming remote Windows `FileGroupDescriptorW` copies automatically download file bytes to the local disk.
+    /// `SessionViewModel` sets this to `false` by default so remote-only `Ctrl+C` file copies stay strictly inside Windows unless pulled or enabled.
+    public var autoDownloadRemoteFiles: Bool = true
     public var onFileUploadProgress: (@Sendable (String, UInt64, UInt64) -> Void)?
     public var onFileDownloadProgress: (@Sendable (String, UInt64, UInt64) -> Void)?
     public var onCursorReceived: (@Sendable (RFBRemoteCursor?) -> Void)?
@@ -80,6 +96,7 @@ public final class RDPClient: @unchecked Sendable {
     private var pendingDisplayResolution: (width: Int, height: Int)?
     public private(set) var lastRequestedMonitorLayout: (width: Int, height: Int)?
     private let fileDownloader = RDPClipboardFileDownloader()
+    private var latestRemoteFileDescriptors: [RDPClipboardFileDescriptorW] = []
     private var pendingFormatListAck: (@Sendable () -> Void)?
     public private(set) var lastPointerPosition: (UInt16, UInt16)?
     public private(set) var lastPublishedFiles: [RDPClipboardLocalFile] = []
@@ -306,28 +323,21 @@ public final class RDPClient: @unchecked Sendable {
                 },
                 onClipboardText: { [weak self] text in
                     guard let self else { return }
+                    self.inputLock.lock()
+                    self.latestRemoteFileDescriptors.removeAll(keepingCapacity: false)
+                    self.inputLock.unlock()
                     self.onClipboardReceived?(text)
                 },
                 onClipboardFileGroupDescriptor: { [weak self] descriptor in
                     guard let self else { return }
                     self.inputLock.lock()
-                    let session = self.clipboardSession
+                    self.latestRemoteFileDescriptors = descriptor.descriptors
+                    let shouldAutoDownload = self.autoDownloadRemoteFiles
                     self.inputLock.unlock()
-                    guard let session else { return }
-                    self.onRemoteFilesAdvertised?(descriptor.descriptors)
-                    self.fileDownloader.downloadFiles(
-                        descriptors: descriptor.descriptors,
-                        session: session,
-                        onProgress: { [weak self] fileName, offset, total in
-                            self?.onFileDownloadProgress?(fileName, offset, total)
-                        },
-                        onCompleted: { [weak self] urls in
-                            self?.onClipboardFilesReceived?(urls)
-                        },
-                        onFailed: { [weak self] in
-                            self?.onClipboardFilesDownloadFailed?()
-                        }
-                    )
+                    self.onRemoteClipboardFilesAvailable?(descriptor.descriptors)
+                    if shouldAutoDownload {
+                        _ = self.downloadAdvertisedRemoteFiles()
+                    }
                 },
                 onClipboardFileContents: { [weak self] response in
                     AppLogger.shared.info("CLIPRDR fileContentsResponse streamID=\(response.streamID) ok=\(response.ok) bytes=\(response.data.count)", category: "RDP")
@@ -389,6 +399,7 @@ public final class RDPClient: @unchecked Sendable {
         lastRequestedMonitorLayout = nil
         pendingTransportRTTMs = nil
         lastPublishedFiles.removeAll(keepingCapacity: false)
+        latestRemoteFileDescriptors.removeAll(keepingCapacity: false)
         keyTranslator = RDPKeyTranslator()
         inputLock.unlock()
         fileDownloader.cancel()
@@ -410,6 +421,7 @@ public final class RDPClient: @unchecked Sendable {
         lastRequestedMonitorLayout = nil
         pendingTransportRTTMs = nil
         lastPublishedFiles.removeAll(keepingCapacity: false)
+        latestRemoteFileDescriptors.removeAll(keepingCapacity: false)
         keyTranslator = RDPKeyTranslator()
         connectionTask?.cancel()
         connectionTask = nil
@@ -419,6 +431,36 @@ public final class RDPClient: @unchecked Sendable {
 
         transition(to: .disconnected, generation: generation)
         AppLogger.shared.info("Disconnected RDP session with \(host)", category: "RDP")
+    }
+
+    @discardableResult
+    public func downloadAdvertisedRemoteFiles() -> Bool {
+        inputLock.lock()
+        let session = clipboardSession
+        let descriptors = latestRemoteFileDescriptors
+        inputLock.unlock()
+        guard let session, !descriptors.isEmpty else { return false }
+        onRemoteFilesAdvertised?(descriptors)
+        fileDownloader.downloadFiles(
+            descriptors: descriptors,
+            session: session,
+            onProgress: { [weak self] fileName, offset, total in
+                self?.onFileDownloadProgress?(fileName, offset, total)
+            },
+            onCompleted: { [weak self] urls in
+                self?.onClipboardFilesReceived?(urls)
+            },
+            onFailed: { [weak self] in
+                self?.onClipboardFilesDownloadFailed?()
+            }
+        )
+        return true
+    }
+
+    public var hasAdvertisedRemoteFiles: Bool {
+        inputLock.lock()
+        defer { inputLock.unlock() }
+        return !latestRemoteFileDescriptors.isEmpty
     }
 
     public func cancelFileDownload() {

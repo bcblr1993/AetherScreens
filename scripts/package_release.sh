@@ -62,8 +62,18 @@ cat > "$APP_DIR/Contents/Info.plist" <<PLIST
 <key>NSBonjourServices</key><array><string>_rfb._tcp</string><string>_apple-sas._tcp</string></array>
 </dict></plist>
 PLIST
+sign_with_retry() {
+    local attempt
+    for attempt in 1 2 3 4 5 6 7 8 9 10 11 12; do
+        if codesign "$@"; then
+            return 0
+        fi
+        [ "$attempt" -lt 12 ] && sleep 4
+    done
+    return 1
+}
 bash scripts/check_release_privacy.sh "$APP_DIR"
-codesign --force --options runtime --timestamp --sign "$SIGNING_IDENTITY" "$APP_DIR"
+sign_with_retry --force --options runtime --timestamp --sign "$SIGNING_IDENTITY" "$APP_DIR"
 codesign --verify --deep --strict "$APP_DIR"
 NOTARY_ZIP="$STAGE/notarization.zip"
 ditto -c -k --keepParent "$APP_DIR" "$NOTARY_ZIP"
@@ -83,7 +93,7 @@ ditto -c -k --keepParent "$APP_DIR" "$ZIP"
 ln -s /Applications "$STAGE/Applications"
 rm "$NOTARY_ZIP"
 hdiutil create -volname "AetherScreens $VERSION" -srcfolder "$STAGE" -ov -format UDZO "$DMG"
-codesign --timestamp --sign "$SIGNING_IDENTITY" "$DMG"
+sign_with_retry --timestamp --sign "$SIGNING_IDENTITY" "$DMG"
 ditto "$APP_DIR" "$OUTPUT/AetherScreens.app"
 (cd "$OUTPUT" && shasum -a 256 "$(basename "$ZIP")" "$(basename "$DMG")") > "$OUTPUT/SHA256SUMS.txt"
 "$DIR/.build/artifacts/sparkle/Sparkle/bin/sign_update" --account com.aethernative.aetherscreens "$DMG" > "$OUTPUT/sparkle-signature.txt"

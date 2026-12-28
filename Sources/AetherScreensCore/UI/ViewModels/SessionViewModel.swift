@@ -24,6 +24,8 @@ public final class SessionViewModel: ObservableObject, Identifiable {
     @Published var fileUploadNotice: String?
     @Published var fileDownloadNotice: String?
     @Published var downloadedRemoteFiles: [URL] = []
+    @Published public internal(set) var pendingRemoteClipboardFileNames: [String] = []
+    var pendingRemoteMacClipboardPaths: [String] = []
     var activeUploadAttempts: [String: FileTransferTaskStore.Attempt] = [:]
     var activeDownloadAttempts: [String: FileTransferTaskStore.Attempt] = [:]
     var pendingRFBUploadQueue: [(url: URL, destination: String)] = []
@@ -142,7 +144,7 @@ public final class SessionViewModel: ObservableObject, Identifiable {
     @Published public var textInputBuffer: String = ""
     @Published public var clipboardTransferNotice: String?
 
-    // Automatic Bidirectional Clipboard Sync
+    // Automatic Bidirectional Text Clipboard Sync (Default: ON)
     nonisolated public static let autoClipboardSyncKey = "aetherscreens.auto-clipboard-sync"
     @Published public var isAutoClipboardSyncEnabled: Bool = UserDefaults.standard.object(forKey: SessionViewModel.autoClipboardSyncKey) as? Bool ?? true {
         didSet {
@@ -151,6 +153,15 @@ public final class SessionViewModel: ObservableObject, Identifiable {
             if isAutoClipboardSyncEnabled {
                 syncLocalClipboardIfNeeded()
             }
+        }
+    }
+
+    // Automatic Remote-to-Local File Download on Remote Copy (Default: OFF so remote file copies do not unexpectedly download to local disk)
+    nonisolated public static let autoRemoteFileSyncKey = "aetherscreens.auto-remote-file-sync"
+    @Published public var isAutoRemoteFileSyncEnabled: Bool = UserDefaults.standard.object(forKey: SessionViewModel.autoRemoteFileSyncKey) as? Bool ?? false {
+        didSet {
+            UserDefaults.standard.set(isAutoRemoteFileSyncEnabled, forKey: SessionViewModel.autoRemoteFileSyncKey)
+            rdpClient?.autoDownloadRemoteFiles = isAutoRemoteFileSyncEnabled
         }
     }
     public internal(set) var lastSentClipboardText: String?
@@ -503,6 +514,8 @@ public final class SessionViewModel: ObservableObject, Identifiable {
                 default: stopped = false
                 }
                 if stopped {
+                    self.pendingRemoteClipboardFileNames = []
+                    self.pendingRemoteMacClipboardPaths = []
                     self.stopFileTransfers()
                     self.cursorUpdates.send(nil)
                     self.metalRenderer?.setUploadBufferCachingEnabled(false)
@@ -673,6 +686,8 @@ public final class SessionViewModel: ObservableObject, Identifiable {
                 // Do not wipe the local pasteboard when the remote Mac sends an empty archive
                 // (e.g. after copying a file or image that Screen Sharing omits from 0x1f).
                 guard !text.isEmpty else { return }
+                self.pendingRemoteMacClipboardPaths = []
+                self.pendingRemoteClipboardFileNames = []
                 self.lastReceivedClipboardText = text
                 self.lastReceivedClipboardFileURLs = nil
                 self.clipboardWriter(text)
@@ -680,7 +695,7 @@ public final class SessionViewModel: ObservableObject, Identifiable {
             }
         }
 
-        // Handle incoming remote Mac clipboard file URLs (bidirectional file sync)
+        // Handle incoming remote Mac clipboard file URLs (staged for on-demand pull by default; auto-downloaded only when isAutoRemoteFileSyncEnabled is explicitly turned ON)
         client.onRemoteFileClipboardReceived = { [weak self] paths in
             guard let self else { return }
             let generation = self.callbackGeneration.capture()
@@ -688,12 +703,15 @@ public final class SessionViewModel: ObservableObject, Identifiable {
             Task { @MainActor [weak self] in
                 guard let self, self.callbackGeneration.matches(generation),
                       self.foregroundGeneration.matches(foreground),
-                      self.isAutoClipboardSyncEnabled,
                       self.isForegroundSession,
                       !self.isObserveOnly,
                       !self.isSuspendedByAppLock,
                       self.client.state == .connected else { return }
-                self.handleRemoteMacClipboardFiles(paths)
+                let validPaths = paths.filter { $0.hasPrefix("/") && !$0.utf8.contains(0) && Data($0.utf8).count < 200 }
+                self.pendingRemoteMacClipboardPaths = validPaths
+                self.pendingRemoteClipboardFileNames = validPaths.map { ($0 as NSString).lastPathComponent }
+                guard self.isAutoRemoteFileSyncEnabled else { return }
+                self.handleRemoteMacClipboardFiles(validPaths)
             }
         }
 
@@ -703,6 +721,7 @@ public final class SessionViewModel: ObservableObject, Identifiable {
     }
 
     private func setupRDPBindings(_ rdp: RDPClient) {
+        rdp.autoDownloadRemoteFiles = isAutoRemoteFileSyncEnabled
         rdp.onStateChanged = { [weak self] state in
             guard let self else { return }
             let generation = self.callbackGeneration.capture()
@@ -727,6 +746,8 @@ public final class SessionViewModel: ObservableObject, Identifiable {
                 default: stopped = false
                 }
                 if stopped {
+                    self.pendingRemoteClipboardFileNames = []
+                    self.pendingRemoteMacClipboardPaths = []
                     self.stopFileTransfers()
                     self.cursorUpdates.send(nil)
                     self.metalRenderer?.setUploadBufferCachingEnabled(false)
@@ -823,10 +844,22 @@ public final class SessionViewModel: ObservableObject, Identifiable {
                       self.foregroundGeneration.matches(foreground), self.isForegroundSession,
                       !self.isSuspendedByAppLock,
                       self.sessionState == .connected else { return }
+                self.pendingRemoteClipboardFileNames = []
                 self.lastReceivedClipboardText = text
                 self.lastReceivedClipboardFileURLs = nil
                 self.clipboardWriter(text)
                 self.lastObservedClipboardChangeCount = self.clipboardChangeCount()
+            }
+        }
+
+        rdp.onRemoteClipboardFilesAvailable = { [weak self] descriptors in
+            guard let self else { return }
+            let names = descriptors.filter { !$0.isDirectory }.map(\.fileName)
+            let generation = self.callbackGeneration.capture()
+            Task { @MainActor [weak self] in
+                guard let self, self.callbackGeneration.matches(generation),
+                      self.sessionState == .connected else { return }
+                self.pendingRemoteClipboardFileNames = names
             }
         }
 
@@ -886,6 +919,7 @@ public final class SessionViewModel: ObservableObject, Identifiable {
                       self.foregroundGeneration.matches(foreground), self.isForegroundSession,
                       !self.isSuspendedByAppLock,
                       self.sessionState == .connected else { return }
+                self.pendingRemoteClipboardFileNames = []
                 self.lastReceivedClipboardFileURLs = urls
                 self.downloadedRemoteFiles = urls
                 self.clipboardFilesWriter(urls)

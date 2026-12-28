@@ -980,3 +980,12 @@
 "Hide Session Toolbar" = "隐藏会话顶部控制栏";
 "Show Session Toolbar (⌥⌘T)" = "显示会话顶部控制栏 (⌥⌘T)";
 "Hide Session Toolbar (⌥⌘T)" = "隐藏会话顶部控制栏 (⌥⌘T)";
+
+"Auto Text Clipboard Sync" = "自动同步文本剪贴板";
+"Auto-Download Copied Remote Files" = "自动下载远端复制的文件";
+"Download Copied Remote File (%@)" = "下载远端已复制的文件（%@）";
+"Download Copied Remote Files (%d)" = "下载远端已复制的文件（%d 个）";
+"Download to Mac" = "下载到本机";
+"Copy a file in Windows (Ctrl+C), then click Download to Mac below. Remote file copies stay inside Windows by default and never auto-download unless requested." = "在远端 Windows 中复制文件（Ctrl+C）后，点击下方按钮即可按需下载到本机；默认不会在远端复制文件时自动同步到当前机器。";
+"Text clipboard sync runs automatically; remote file copies stay on the remote computer by default unless pulled manually or automatic file download is enabled." = "文本剪贴板默认自动同步；在远端复制文件时默认仅保留在远端机器内，不会自动下载到本机，可通过菜单按需拉取或手动开启自动下载。";
+"Tip: Copy a file in Windows (Ctrl+C), then choose File Transfer > Receive File or Folder to download it to your Mac." = "提示：在 Windows 中复制文件（Ctrl+C）后，点击顶部「文件传输 > 接收文件或文件夹」即可按需下载到本机。";

@@ -1863,16 +1863,25 @@ public struct TailscaleSettingsSheet: View {
 
         Section(
             header: Text(AppLocalization.string("Clipboard")),
-            footer: Text(AppLocalization.string("Automatically synchronize the clipboard between your local device and the remote computer during active sessions.")).formFooterStyle()
+            footer: Text(AppLocalization.string("Text clipboard sync runs automatically; remote file copies stay on the remote computer by default unless pulled manually or automatic file download is enabled.")).formFooterStyle()
         ) {
             Toggle(
-                AppLocalization.string("Automatic Clipboard Sync"),
+                AppLocalization.string("Auto Text Clipboard Sync"),
                 isOn: Binding(
                     get: { UserDefaults.standard.object(forKey: SessionViewModel.autoClipboardSyncKey) as? Bool ?? true },
                     set: { UserDefaults.standard.set($0, forKey: SessionViewModel.autoClipboardSyncKey) }
                 )
             )
             .accessibilityIdentifier("auto-clipboard-sync-toggle")
+
+            Toggle(
+                AppLocalization.string("Auto-Download Copied Remote Files"),
+                isOn: Binding(
+                    get: { UserDefaults.standard.object(forKey: SessionViewModel.autoRemoteFileSyncKey) as? Bool ?? false },
+                    set: { UserDefaults.standard.set($0, forKey: SessionViewModel.autoRemoteFileSyncKey) }
+                )
+            )
+            .accessibilityIdentifier("auto-remote-file-sync-toggle")
         }
 
         Section(header: Text(AppLocalization.string("Secure Connection"))) {

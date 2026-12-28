@@ -215,6 +215,18 @@ struct MacSessionToolbarControlsView: View {
                 }
                 .disabled(!viewModel.canStartFileDownload)
 
+                if !viewModel.pendingRemoteClipboardFileNames.isEmpty {
+                    Button {
+                        _ = viewModel.pullRemoteClipboardFilesToLocal()
+                    } label: {
+                        let label = viewModel.pendingRemoteClipboardFileNames.count == 1
+                            ? AppLocalization.format("Download Copied Remote File (%@)", viewModel.pendingRemoteClipboardFileNames[0])
+                            : AppLocalization.format("Download Copied Remote Files (%d)", viewModel.pendingRemoteClipboardFileNames.count)
+                        Label(label, systemImage: "icloud.and.arrow.down")
+                    }
+                    .disabled(!viewModel.canPullRemoteClipboardFiles)
+                }
+
                 if !viewModel.downloadedRemoteFiles.isEmpty {
                     Button {
                         viewModel.revealDownloadedFiles()
@@ -250,7 +262,8 @@ struct MacSessionToolbarControlsView: View {
 
                 Divider()
 
-                Toggle(AppLocalization.string("Auto Clipboard & File Sync"), isOn: $viewModel.isAutoClipboardSyncEnabled)
+                Toggle(AppLocalization.string("Auto Text Clipboard Sync"), isOn: $viewModel.isAutoClipboardSyncEnabled)
+                Toggle(AppLocalization.string("Auto-Download Copied Remote Files"), isOn: $viewModel.isAutoRemoteFileSyncEnabled)
                 if !viewModel.isRDP {
                     Toggle(AppLocalization.string("Use Ctrl+C / Ctrl+V on Mac"), isOn: $sessionPrefs.mapCtrlCopyPasteOnMac)
                 }

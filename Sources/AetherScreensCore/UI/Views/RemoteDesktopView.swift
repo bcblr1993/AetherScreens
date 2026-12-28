@@ -473,7 +473,7 @@ public struct RemoteDesktopView: View {
                 onDragOutsideDetected: {
                     if viewModel.isRDP && viewModel.downloadedRemoteFiles.isEmpty {
                         viewModel.showFileUploadNotice(
-                            AppLocalization.string("Tip: To transfer files from Windows to Mac, press Ctrl+C or Cmd+C in Windows to copy."),
+                            AppLocalization.string("Tip: Copy a file in Windows (Ctrl+C), then choose File Transfer > Receive File or Folder to download it to your Mac."),
                             durationNanoseconds: 3_500_000_000
                         )
                     }
@@ -1012,7 +1012,8 @@ public struct RemoteDesktopView: View {
                     .disabled(viewModel.sessionState != .connected)
                 }
 
-                Toggle(AppLocalization.string("Auto Clipboard & File Sync"), isOn: $viewModel.isAutoClipboardSyncEnabled)
+                Toggle(AppLocalization.string("Auto Text Clipboard Sync"), isOn: $viewModel.isAutoClipboardSyncEnabled)
+                Toggle(AppLocalization.string("Auto-Download Copied Remote Files"), isOn: $viewModel.isAutoRemoteFileSyncEnabled)
                 if !viewModel.isRDP {
                     Toggle(AppLocalization.string("Use Ctrl+C / Ctrl+V on Mac"), isOn: $sessionPrefs.mapCtrlCopyPasteOnMac)
                 }
@@ -1183,6 +1184,18 @@ public struct RemoteDesktopView: View {
                         Label(AppLocalization.string("Type Clipboard as Keystrokes"), systemImage: "keyboard.badge.ellipsis")
                     }
                     .disabled(viewModel.isObserveOnly || viewModel.sessionState != .connected)
+                    if !viewModel.pendingRemoteClipboardFileNames.isEmpty {
+                        Divider()
+                        Button {
+                            _ = viewModel.pullRemoteClipboardFilesToLocal()
+                        } label: {
+                            let label = viewModel.pendingRemoteClipboardFileNames.count == 1
+                                ? AppLocalization.format("Download Copied Remote File (%@)", viewModel.pendingRemoteClipboardFileNames[0])
+                                : AppLocalization.format("Download Copied Remote Files (%d)", viewModel.pendingRemoteClipboardFileNames.count)
+                            Label(label, systemImage: "icloud.and.arrow.down")
+                        }
+                        .disabled(!viewModel.canPullRemoteClipboardFiles)
+                    }
                     if !viewModel.downloadedRemoteFiles.isEmpty {
                         Divider()
                         Button {

@@ -29,6 +29,9 @@ struct FileDownloadSheet: View {
                 if viewModel.isRDP {
                     rdpReceiveSection
                 } else {
+                    if !viewModel.pendingRemoteClipboardFileNames.isEmpty {
+                        pendingRemoteClipboardBanner
+                    }
                     AetherFieldContainer(
                         label: AppLocalization.string("Remote File or Folder"),
                         tokens: tokens,
@@ -178,21 +181,67 @@ struct FileDownloadSheet: View {
         }
     }
 
+    private var pendingRemoteClipboardBanner: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "icloud.and.arrow.down")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(tokens.ctaColor)
+            VStack(alignment: .leading, spacing: 2) {
+                let title = viewModel.pendingRemoteClipboardFileNames.count == 1
+                    ? AppLocalization.format("Download Copied Remote File (%@)", viewModel.pendingRemoteClipboardFileNames[0])
+                    : AppLocalization.format("Download Copied Remote Files (%d)", viewModel.pendingRemoteClipboardFileNames.count)
+                Text(title)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(tokens.inkPrimaryColor)
+                    .lineLimit(1)
+            }
+            Spacer()
+            Button {
+                _ = viewModel.pullRemoteClipboardFilesToLocal()
+            } label: {
+                Text(AppLocalization.string("Download to Mac"))
+            }
+            .buttonStyle(AetherPrimaryCapsuleButtonStyle(tokens: tokens))
+            .disabled(!viewModel.canPullRemoteClipboardFiles)
+        }
+        .padding(12)
+        .background(tokens.panelColor, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(tokens.panelBorderColor, lineWidth: 0.85)
+        )
+    }
+
     private var rdpReceiveSection: some View {
         VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 8) {
                 Text(AppLocalization.string("Receive Files from Windows"))
                     .font(.system(size: 13.5, weight: .semibold))
                     .foregroundStyle(tokens.inkPrimaryColor)
-                Text(AppLocalization.string("In Windows, press Ctrl+C or right-click Copy on any file or folder. AetherScreens will download it to your Mac in real time."))
+                Text(AppLocalization.string("Copy a file in Windows (Ctrl+C), then click Download to Mac below. Remote file copies stay inside Windows by default and never auto-download unless requested."))
                     .font(.system(size: 12))
                     .foregroundStyle(tokens.inkMutedColor)
-                Button {
-                    viewModel.sendCommandShortcut("c")
-                } label: {
-                    Label(AppLocalization.string("Copy Selected Files in Windows"), systemImage: "doc.on.doc")
+                HStack(spacing: 8) {
+                    if !viewModel.pendingRemoteClipboardFileNames.isEmpty {
+                        Button {
+                            _ = viewModel.pullRemoteClipboardFilesToLocal()
+                        } label: {
+                            let label = viewModel.pendingRemoteClipboardFileNames.count == 1
+                                ? AppLocalization.format("Download Copied Remote File (%@)", viewModel.pendingRemoteClipboardFileNames[0])
+                                : AppLocalization.format("Download Copied Remote Files (%d)", viewModel.pendingRemoteClipboardFileNames.count)
+                            Label(label, systemImage: "icloud.and.arrow.down")
+                        }
+                        .buttonStyle(AetherPrimaryCapsuleButtonStyle(tokens: tokens))
+                        .disabled(!viewModel.canPullRemoteClipboardFiles)
+                    } else {
+                        Button {
+                            viewModel.sendCommandShortcut("c")
+                        } label: {
+                            Label(AppLocalization.string("Copy Selected Files in Windows"), systemImage: "doc.on.doc")
+                        }
+                        .buttonStyle(AetherSecondaryCapsuleButtonStyle(tokens: tokens))
+                    }
                 }
-                .buttonStyle(AetherPrimaryCapsuleButtonStyle(tokens: tokens))
             }
             .padding(14)
             .frame(maxWidth: .infinity, alignment: .leading)

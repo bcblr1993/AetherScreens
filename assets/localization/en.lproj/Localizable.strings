@@ -980,3 +980,12 @@
 "Hide Session Toolbar" = "Hide Session Toolbar";
 "Show Session Toolbar (⌥⌘T)" = "Show Session Toolbar (⌥⌘T)";
 "Hide Session Toolbar (⌥⌘T)" = "Hide Session Toolbar (⌥⌘T)";
+
+"Auto Text Clipboard Sync" = "Auto Text Clipboard Sync";
+"Auto-Download Copied Remote Files" = "Auto-Download Copied Remote Files";
+"Download Copied Remote File (%@)" = "Download Copied Remote File (%@)";
+"Download Copied Remote Files (%d)" = "Download Copied Remote Files (%d)";
+"Download to Mac" = "Download to Mac";
+"Copy a file in Windows (Ctrl+C), then click Download to Mac below. Remote file copies stay inside Windows by default and never auto-download unless requested." = "Copy a file in Windows (Ctrl+C), then click Download to Mac below. Remote file copies stay inside Windows by default and never auto-download unless requested.";
+"Text clipboard sync runs automatically; remote file copies stay on the remote computer by default unless pulled manually or automatic file download is enabled." = "Text clipboard sync runs automatically; remote file copies stay on the remote computer by default unless pulled manually or automatic file download is enabled.";
+"Tip: Copy a file in Windows (Ctrl+C), then choose File Transfer > Receive File or Folder to download it to your Mac." = "Tip: Copy a file in Windows (Ctrl+C), then choose File Transfer > Receive File or Folder to download it to your Mac.";
