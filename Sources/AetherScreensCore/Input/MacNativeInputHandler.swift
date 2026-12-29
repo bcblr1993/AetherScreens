@@ -471,6 +471,23 @@ public final class MacNativeInputView: NSView, NSTextInputClient {
         return true
     }
 
+    private func isLocalAppMenuShortcut(_ event: NSEvent) -> Bool {
+        let mods = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        let chars = event.charactersIgnoringModifiers?.lowercased() ?? ""
+        switch (mods, chars) {
+        case ([.command], "q"), ([.command], "h"), ([.command], "m"), ([.command], ","), ([.command], "0"):
+            return true
+        case ([.command, .shift], "o"), ([.command, .shift], "0"), ([.command, .shift], "h"),
+             ([.command, .shift], "s"), ([.command, .shift], "v"), ([.command, .shift], "m"),
+             ([.command, .shift], "w"), ([.command, .shift], "k"):
+            return true
+        case ([.command, .option], "a"), ([.command, .option], "t"):
+            return true
+        default:
+            return false
+        }
+    }
+
     public override func performKeyEquivalent(with event: NSEvent) -> Bool {
         guard window?.firstResponder === self else {
             return super.performKeyEquivalent(with: event)
@@ -479,6 +496,9 @@ public final class MacNativeInputView: NSView, NSTextInputClient {
             return true
         }
         guard event.modifierFlags.contains(.command) else {
+            return super.performKeyEquivalent(with: event)
+        }
+        if isLocalAppMenuShortcut(event) {
             return super.performKeyEquivalent(with: event)
         }
         if isRDP {

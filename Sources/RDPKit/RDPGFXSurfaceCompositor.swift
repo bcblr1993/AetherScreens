@@ -258,12 +258,34 @@ final class RDPGFXSurfaceCompositor {
         )
     }
 
+    private static let maximumSurfaceCount = 64
+    private static let maximumTotalSurfaceBytes = 512 * 1024 * 1024
+
     private func createSurface(_ pdu: RDPGFXCreateSurfacePDU) throws {
-        guard surfaces[pdu.surfaceID] == nil else {
+        guard surfaces[pdu.surfaceID] == nil,
+              surfaces.count < Self.maximumSurfaceCount
+        else {
             throw RDPDecodeError.invalidRDPGFXPDU
         }
         let width = Int(pdu.width)
         let height = Int(pdu.height)
+        guard width > 0,
+              height > 0,
+              width <= Int(RDPGFXCreateSurfacePDU.maximumDimension),
+              height <= Int(RDPGFXCreateSurfacePDU.maximumDimension)
+        else {
+            throw RDPDecodeError.invalidRDPGFXPDU
+        }
+        let (pixelCount, pixelOverflow) = width.multipliedReportingOverflow(by: height)
+        let (byteCount, byteOverflow) = pixelCount.multipliedReportingOverflow(by: 4)
+        let currentSurfaceBytes = surfaces.values.reduce(0) { $0 + $1.data.count }
+        guard !pixelOverflow,
+              !byteOverflow,
+              byteCount <= RDPGFXCreateSurfacePDU.maximumPixelBytes,
+              currentSurfaceBytes <= Self.maximumTotalSurfaceBytes - byteCount
+        else {
+            throw RDPDecodeError.invalidRDPGFXPDU
+        }
         let bytesPerRow = width * 4
         surfaces[pdu.surfaceID] = Surface(
             surfaceID: pdu.surfaceID,
@@ -271,7 +293,7 @@ final class RDPGFXSurfaceCompositor {
             height: height,
             pixelFormat: pdu.pixelFormat,
             bytesPerRow: bytesPerRow,
-            data: Data(repeating: 0, count: bytesPerRow * height)
+            data: Data(repeating: 0, count: byteCount)
         )
     }
 
@@ -320,21 +342,13 @@ final class RDPGFXSurfaceCompositor {
     private func wireToSurface(_ pdu: RDPGFXWireToSurface1PDU, clearCodec: RDPClearCodecDecoder) throws {
         guard let surface = surfaces[pdu.surfaceID],
               pdu.destinationRect.right >= pdu.destinationRect.left,
-              pdu.destinationRect.bottom >= pdu.destinationRect.top
+              pdu.destinationRect.bottom >= pdu.destinationRect.top,
+              Int(pdu.destinationRect.left) <= surface.width,
+              Int(pdu.destinationRect.top) <= surface.height,
+              Int(pdu.destinationRect.right) <= surface.width,
+              Int(pdu.destinationRect.bottom) <= surface.height
         else {
             throw RDPDecodeError.invalidRDPGFXPDU
-        }
-        if pdu.codecID == RDPGFXCodecID.avc420
-            || pdu.codecID == RDPGFXCodecID.avc444
-            || pdu.codecID == RDPGFXCodecID.avc444v2
-        {
-            guard Int(pdu.destinationRect.left) <= surface.width,
-                  Int(pdu.destinationRect.top) <= surface.height,
-                  Int(pdu.destinationRect.right) <= surface.width,
-                  Int(pdu.destinationRect.bottom) <= surface.height
-            else {
-                throw RDPDecodeError.invalidRDPGFXPDU
-            }
         }
 
         if pdu.codecID == RDPGFXCodecID.alpha {
@@ -753,17 +767,20 @@ final class RDPGFXSurfaceCompositor {
         sourceHeight: Int,
         targetRect: RDPFrameRect
     ) -> RDPFrameRect {
+        guard sourceWidth > 0, sourceHeight > 0 else {
+            return targetRect
+        }
         let targetWidth = Int(targetRect.width)
         let targetHeight = Int(targetRect.height)
-        let left = Int(targetRect.left) + Int(rect.left) * targetWidth / sourceWidth
-        let top = Int(targetRect.top) + Int(rect.top) * targetHeight / sourceHeight
-        let right = Int(targetRect.left) + (Int(rect.right) * targetWidth + sourceWidth - 1) / sourceWidth
-        let bottom = Int(targetRect.top) + (Int(rect.bottom) * targetHeight + sourceHeight - 1) / sourceHeight
+        let left = min(Int(targetRect.right), max(Int(targetRect.left), Int(targetRect.left) + Int(rect.left) * targetWidth / sourceWidth))
+        let top = min(Int(targetRect.bottom), max(Int(targetRect.top), Int(targetRect.top) + Int(rect.top) * targetHeight / sourceHeight))
+        let right = min(Int(targetRect.right), max(left, Int(targetRect.left) + (Int(rect.right) * targetWidth + sourceWidth - 1) / sourceWidth))
+        let bottom = min(Int(targetRect.bottom), max(top, Int(targetRect.top) + (Int(rect.bottom) * targetHeight + sourceHeight - 1) / sourceHeight))
         return RDPFrameRect(
             left: UInt16(left),
             top: UInt16(top),
-            right: min(targetRect.right, UInt16(right)),
-            bottom: min(targetRect.bottom, UInt16(bottom))
+            right: UInt16(right),
+            bottom: UInt16(bottom)
         )
     }
 
@@ -775,6 +792,9 @@ final class RDPGFXSurfaceCompositor {
         targetWidth: Int,
         targetHeight: Int
     ) -> Data {
+        guard sourceWidth > 0, sourceHeight > 0, targetWidth > 0, targetHeight > 0 else {
+            return Data()
+        }
         if sourceWidth == targetWidth,
            sourceHeight == targetHeight {
             return source

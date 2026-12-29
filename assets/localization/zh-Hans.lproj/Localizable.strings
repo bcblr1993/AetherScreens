@@ -584,7 +584,6 @@
 
 "Authenticate to access your remote computers and saved credentials." = "验证身份以访问您的远程电脑和已保存凭据。";
 
-"Unlock" = "解锁";
 
 "Unlock AetherScreens to access your remote computers" = "解锁 AetherScreens 以访问您的远程电脑";
 
@@ -759,7 +758,6 @@
 "Switch to Grid View" = "切换为网格视图";
 "Switch to List View" = "切换为列表视图";
 "All Tags" = "全部标签";
-"AetherScreens is Locked" = "AetherScreens 已锁定";
 "No saved computers yet" = "暂无已保存的电脑";
 "Show AetherScreens Library" = "打开 AetherScreens 主窗口";
 "Library" = "设备库";
@@ -819,10 +817,8 @@
 "Enable Curtain Mode on Connect" = "连接时自动启用隐私幕布";
 "Curtain Message (Optional)" = "自定义隐私幕布提示语（可选）";
 "Smart Filter" = "智能筛选";
-"All Computers" = "全部电脑";
 "Online Only" = "仅显示在线电脑";
 "SSH Tunneled" = "已启用 SSH 隧道";
-"Tailscale Nodes" = "Tailscale 节点";
 "Connected in Last 7 Days" = "最近 7 天连接过";
 "Wake All Wakeable Computers" = "一键唤醒所有支持 WOL 的电脑";
 "Sent Wake-on-LAN to %d computer(s)" = "已向 %d 台电脑发送远程唤醒包";
@@ -836,17 +832,10 @@
 "No saved snippets yet" = "暂无已保存的快捷片段";
 "Reset Defaults" = "恢复默认";
 "Could not read ~/.ssh/config" = "无法读取 ~/.ssh/config 配置文件";
-"Wake-on-LAN Magic Packet sent to %@" = "已向 %@ 发送远程唤醒魔术包";
-"Failed to send Wake-on-LAN packet. Check MAC format." = "发送远程唤醒包失败，请检查 MAC 地址格式。";
-"Could not remove the SSH password from Keychain. The computer was kept." = "无法从钥匙串移除 SSH 密码，已保留该电脑配置。";
-"No matching computers" = "未找到匹配的电脑";
 "Reset Filters" = "重置筛选条件";
-"Send" = "发送";
-"Edit" = "编辑";
 "Tag" = "标签";
 "Tag Name (e.g. Prod, Lab)" = "标签名称（例如：Prod, Lab）";
 "Computers" = "电脑";
-"Select All" = "全选";
 "Clear Selection" = "清除选择";
 "Assign Tag" = "添加标签";
 "Remove Tag" = "移除标签";
@@ -989,3 +978,6 @@
 "Copy a file in Windows (Ctrl+C), then click Download to Mac below. Remote file copies stay inside Windows by default and never auto-download unless requested." = "在远端 Windows 中复制文件（Ctrl+C）后，点击下方按钮即可按需下载到本机；默认不会在远端复制文件时自动同步到当前机器。";
 "Text clipboard sync runs automatically; remote file copies stay on the remote computer by default unless pulled manually or automatic file download is enabled." = "文本剪贴板默认自动同步；在远端复制文件时默认仅保留在远端机器内，不会自动下载到本机，可通过菜单按需拉取或手动开启自动下载。";
 "Tip: Copy a file in Windows (Ctrl+C), then choose File Transfer > Receive File or Folder to download it to your Mac." = "提示：在 Windows 中复制文件（Ctrl+C）后，点击顶部「文件传输 > 接收文件或文件夹」即可按需下载到本机。";
+"Tap Share to save or open received files." = "轻点“共享”以保存或打开接收的文件。";
+"Share Received Files" = "共享接收的文件";
+"Download" = "下载";

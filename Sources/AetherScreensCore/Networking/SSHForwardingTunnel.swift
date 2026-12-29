@@ -42,6 +42,7 @@ public actor SSHForwardingTunnel {
                 let ssh = try await ClientBootstrap(group: loop)
                     .connectTimeout(.seconds(20))
                     .channelOption(ChannelOptions.socketOption(.tcp_nodelay), value: 1)
+                    .channelOption(ChannelOptions.socketOption(.so_keepalive), value: 1)
                     .channelInitializer { channel in
                         guard candidate.register(channel) else { return loop.makeFailedFuture(Failure.cancelled) }
                         let user = SSHAuthenticationDelegate(username: settings.username, credential: credential)

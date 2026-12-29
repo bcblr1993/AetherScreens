@@ -1,2 +1,2 @@
-"NSLocalNetworkUsageDescription" = "Discover nearby computers and connect to their shared screens.";
+"NSLocalNetworkUsageDescription" = "Connect to computers on your local network for remote screen sharing.";
 "NSFaceIDUsageDescription" = "Unlock your saved computers and remote sessions with Face ID.";

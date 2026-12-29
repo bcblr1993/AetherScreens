@@ -55,9 +55,12 @@ private struct RDPProgressiveComponentState {
 }
 
 private final class RDPProgressiveReferenceStore: @unchecked Sendable {
+    private static let maximumStoredTileCount = 4_096
     private let lock = NSLock()
     private var tileStates: [RDPSubBandDiffingTileKey: RDPSubBandDiffingTileState] = [:]
+    private var tileInsertionOrder: [RDPSubBandDiffingTileKey] = []
     private var refinementStates: [RDPProgressiveTileKey: RDPProgressiveRefinementState] = [:]
+    private var refinementInsertionOrder: [RDPProgressiveTileKey] = []
 
     func apply(
         key: RDPProgressiveTileKey,
@@ -95,8 +98,22 @@ private final class RDPProgressiveReferenceStore: @unchecked Sendable {
                 updated.cr[index] = Int16(clamping: Int(previous.cr[index]) + Int(updated.cr[index]))
             }
         }
+        if tileStates[tileKey] == nil {
+            while tileStates.count >= Self.maximumStoredTileCount, !tileInsertionOrder.isEmpty {
+                let oldest = tileInsertionOrder.removeFirst()
+                tileStates.removeValue(forKey: oldest)
+            }
+            tileInsertionOrder.append(tileKey)
+        }
         tileStates[tileKey] = updated
         if let yProgressive, let cbProgressive, let crProgressive {
+            if refinementStates[key] == nil {
+                while refinementStates.count >= Self.maximumStoredTileCount, !refinementInsertionOrder.isEmpty {
+                    let oldest = refinementInsertionOrder.removeFirst()
+                    refinementStates.removeValue(forKey: oldest)
+                }
+                refinementInsertionOrder.append(key)
+            }
             refinementStates[key] = RDPProgressiveRefinementState(
                 y: yProgressive,
                 cb: cbProgressive,
@@ -119,7 +136,9 @@ private final class RDPProgressiveReferenceStore: @unchecked Sendable {
     func remove(surfaceID: UInt16) {
         lock.lock()
         tileStates = tileStates.filter { $0.key.surfaceID != surfaceID }
+        tileInsertionOrder.removeAll { $0.surfaceID == surfaceID }
         refinementStates = refinementStates.filter { $0.key.surfaceID != surfaceID }
+        refinementInsertionOrder.removeAll { $0.surfaceID == surfaceID }
         lock.unlock()
     }
 
@@ -1546,12 +1565,18 @@ final class RDPRemoteFXDecoder {
                     throw RDPDecodeError.invalidRDPGFXPDU
                 }
                 let leadingOnes = bits.consumeLeading(bit: 1)
-                guard bits.readBits(count: 1) != nil,
+                guard leadingOnes <= 65_536,
+                      bits.readBits(count: 1) != nil,
                       let codeRemainderBits = bits.readBits(count: Int(kr))
                 else {
                     throw RDPDecodeError.invalidRDPGFXPDU
                 }
-                let codeRemainder = codeRemainderBits + (UInt32(leadingOnes) << kr)
+                let shifted = UInt64(leadingOnes) << UInt64(kr)
+                let combined = UInt64(codeRemainderBits) + shifted
+                guard combined <= UInt64(UInt32.max) else {
+                    throw RDPDecodeError.invalidRDPGFXPDU
+                }
+                let codeRemainder = UInt32(combined)
                 updateGRParameters(leadingOnes, kr: &kr, krp: &krp)
                 kp = kp.saturatingSubtracting(6)
                 k = kp >> 3
@@ -1561,12 +1586,18 @@ final class RDPRemoteFXDecoder {
                 outputIndex += 1
             } else {
                 let leadingOnes = bits.consumeLeading(bit: 1)
-                guard bits.readBits(count: 1) != nil,
+                guard leadingOnes <= 65_536,
+                      bits.readBits(count: 1) != nil,
                       let codeRemainderBits = bits.readBits(count: Int(kr))
                 else {
                     throw RDPDecodeError.invalidRDPGFXPDU
                 }
-                let codeRemainder = codeRemainderBits + (UInt32(leadingOnes) << kr)
+                let shifted = UInt64(leadingOnes) << UInt64(kr)
+                let combined = UInt64(codeRemainderBits) + shifted
+                guard combined <= UInt64(UInt32.max) else {
+                    throw RDPDecodeError.invalidRDPGFXPDU
+                }
+                let codeRemainder = UInt32(combined)
                 updateGRParameters(leadingOnes, kr: &kr, krp: &krp)
 
                 switch algorithm {
@@ -1647,6 +1678,9 @@ final class RDPRemoteFXDecoder {
 
         kp = kp.saturatingSubtracting(3)
         k = kp >> 3
+        guard codeRemainder <= UInt32(Int16.max) * 2 else {
+            throw RDPDecodeError.invalidRDPGFXPDU
+        }
         let magnitude = codeRemainder.isMultiple(of: 2)
             ? codeRemainder >> 1
             : (codeRemainder + 1) >> 1
@@ -1658,6 +1692,9 @@ final class RDPRemoteFXDecoder {
     }
 
     private static func rlgr3Magnitude(_ value: UInt32) throws -> Int16 {
+        guard value <= UInt32(Int16.max) * 2 else {
+            throw RDPDecodeError.invalidRDPGFXPDU
+        }
         let magnitude = value.isMultiple(of: 2) ? value >> 1 : (value + 1) >> 1
         guard magnitude <= UInt32(Int16.max) else {
             throw RDPDecodeError.invalidRDPGFXPDU

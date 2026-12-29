@@ -96,6 +96,7 @@ public final class ComputerSyncService: ObservableObject {
         } else {
             model.deselect()
             coordinator = nil
+            activeAccountID = nil
             status = .disabled
         }
     }
@@ -116,24 +117,46 @@ public final class ComputerSyncService: ObservableObject {
         }
     }
 
+    private var activeAccountID: String?
+
     private func activateAndSynchronize() async {
-        guard !isSyncInProgress else { return }
+        guard isEnabled, !isSyncInProgress else { return }
         isSyncInProgress = true
         defer { isSyncInProgress = false }
 
         status = .syncing
         do {
             let (transport, accountID) = try await resolveTransportAndAccount()
+            guard isEnabled else {
+                status = .disabled
+                return
+            }
             let coord: ComputerSyncCoordinator
-            if let existing = coordinator {
+            if let existing = coordinator, activeAccountID == accountID {
                 coord = existing
             } else {
+                model.deselect()
                 coord = try ComputerSyncCoordinator(store: store, accountIdentifier: accountID, rootDirectory: rootDirectory)
                 coordinator = coord
+                activeAccountID = accountID
                 await model.select(coord)
             }
 
+            guard isEnabled else {
+                model.deselect()
+                coordinator = nil
+                activeAccountID = nil
+                status = .disabled
+                return
+            }
             let success = await model.synchronize(using: transport)
+            guard isEnabled else {
+                model.deselect()
+                coordinator = nil
+                activeAccountID = nil
+                status = .disabled
+                return
+            }
             if success {
                 let now = Date()
                 lastSyncDate = now
@@ -145,6 +168,10 @@ public final class ComputerSyncService: ObservableObject {
                 status = .error(msg)
             }
         } catch {
+            guard isEnabled else {
+                status = .disabled
+                return
+            }
             let errorMsg = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
             status = .error(errorMsg)
         }

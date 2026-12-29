@@ -95,6 +95,7 @@ public struct EditDeviceSheet: View {
                         .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(AppLocalization.string("Close"))
             }
             .padding(.horizontal, 20)
             .padding(.vertical, 14)
@@ -144,6 +145,10 @@ public struct EditDeviceSheet: View {
                                 .font(.system(size: 13, design: .monospaced))
                                 .monospacedDigit()
                                 .autocorrectionDisabled()
+                                #if canImport(UIKit)
+                                .keyboardType(.URL)
+                                .textInputAutocapitalization(.never)
+                                #endif
                                 .onChange(of: host) { _, newVal in
                                     if let split = AetherHostPortParser.splitIfExplicitPort(newVal) {
                                         host = split.host
@@ -168,6 +173,7 @@ public struct EditDeviceSheet: View {
                                         if deviceType == .mac { deviceType = .windows }
                                     } else if newPort == "5900" && remoteProtocol == .rdp {
                                         remoteProtocol = .rfb
+                                        if deviceType == .windows { deviceType = .mac }
                                     }
                                 }
                         }
@@ -227,6 +233,9 @@ public struct EditDeviceSheet: View {
                         ) {
                             TextField(AppLocalization.string("Ask on connect if blank"), text: $username)
                                 .autocorrectionDisabled()
+                                #if canImport(UIKit)
+                                .textInputAutocapitalization(.never)
+                                #endif
                         }
 
                         AetherFieldContainer(

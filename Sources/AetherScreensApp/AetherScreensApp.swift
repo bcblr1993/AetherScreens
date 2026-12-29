@@ -1,6 +1,9 @@
 import SwiftUI
 import AetherScreensCore
 import AppIntents
+#if os(macOS)
+import AppKit
+#endif
 
 struct AetherScreensMacIntents: AppIntentsPackage {
     static var includedPackages: [any AppIntentsPackage.Type] { [AetherScreensCoreIntents.self] }
@@ -15,26 +18,68 @@ struct AetherScreensMacShortcuts: AppShortcutsProvider {
     }
 }
 
+#if os(macOS)
+@MainActor
+final class AetherScreensAppDelegate: NSObject, NSApplicationDelegate {
+    var onReopenLibrary: (() -> Void)?
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag {
+            onReopenLibrary?()
+            return false
+        }
+        return true
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        false
+    }
+}
+
+private struct LibraryWindowRegistrar: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        DispatchQueue.main.async {
+            if let window = view.window {
+                LibraryCommandCenter.shared.registerLibraryWindow(window)
+            }
+        }
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        if let window = nsView.window {
+            LibraryCommandCenter.shared.registerLibraryWindow(window)
+        }
+    }
+}
+#endif
+
 @main
 @MainActor
 struct AetherScreensMainApp: App {
     #if os(macOS)
+    @NSApplicationDelegateAdaptor(AetherScreensAppDelegate.self) private var appDelegate
+    @Environment(\.openWindow) private var openWindow
     @StateObject private var appUpdater = AppUpdater()
     @ObservedObject private var languageSettings = AppLanguageSettings.shared
     @ObservedObject private var sessionRegistry = SessionRegistry.shared
     @ObservedObject private var sessionPrefs = AppSessionPreferences.shared
+    @ObservedObject private var appLockService = AppLockService.shared
     #endif
     var body: some Scene {
-        WindowGroup("AetherScreens", id: "library") {
+        #if os(macOS)
+        Window("AetherScreens", id: "library") {
             DeviceListView()
                 .aetherThemeRoot()
-                #if os(macOS)
                 .frame(minWidth: 800, minHeight: 520)
+                .background(LibraryWindowRegistrar())
                 // Deliver connection links and Shortcuts to the open library instead of a new window.
                 .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
-                #endif
+                .onAppear {
+                    appDelegate.onReopenLibrary = { focusOrOpenLibraryWindow() }
+                }
         }
-        #if os(macOS)
         .windowStyle(.hiddenTitleBar)
         .commands {
             SidebarCommands()
@@ -44,56 +89,77 @@ struct AetherScreensMainApp: App {
             }
             CommandGroup(replacing: .appSettings) {
                 Button(AppLocalization.string("Settings…")) {
-                    focusLibraryWindow()
-                    NotificationCenter.default.post(name: .aetherOpenSettings, object: nil)
+                    focusOrOpenLibraryWindow()
+                    LibraryCommandCenter.shared.dispatch(.aetherOpenSettings)
                 }
                 .keyboardShortcut(",", modifiers: [.command])
+                .disabled(appLockService.blocksAccess)
             }
             CommandGroup(replacing: .newItem) {
                 Button(AppLocalization.string("New Computer…")) {
-                    focusLibraryWindow()
-                    NotificationCenter.default.post(name: .aetherNewComputer, object: nil)
+                    focusOrOpenLibraryWindow()
+                    LibraryCommandCenter.shared.dispatch(.aetherNewComputer)
                 }
                 .keyboardShortcut("n", modifiers: [.command])
+                .disabled(appLockService.blocksAccess)
 
                 Button(AppLocalization.string("Quick Switcher…")) {
-                    focusLibraryWindow()
-                    NotificationCenter.default.post(name: .aetherQuickSwitcher, object: nil)
+                    focusOrOpenLibraryWindow()
+                    LibraryCommandCenter.shared.dispatch(.aetherQuickSwitcher)
                 }
                 .keyboardShortcut("k", modifiers: [.command])
+                .disabled(appLockService.blocksAccess)
 
                 Button(AppLocalization.string("Quick Connect…")) {
-                    focusLibraryWindow()
-                    NotificationCenter.default.post(name: .aetherQuickConnect, object: nil)
+                    focusOrOpenLibraryWindow()
+                    LibraryCommandCenter.shared.dispatch(.aetherQuickConnect)
                 }
                 .keyboardShortcut("k", modifiers: [.command, .shift])
+                .disabled(appLockService.blocksAccess)
             }
             CommandGroup(after: .sidebar) {
                 Divider()
                 Button(AppLocalization.string("Grid View")) {
-                    NotificationCenter.default.post(name: .aetherSetGridView, object: nil)
+                    focusOrOpenLibraryWindow()
+                    LibraryCommandCenter.shared.dispatch(.aetherSetGridView)
                 }
                 .keyboardShortcut("1", modifiers: [.command, .option])
+                .disabled(appLockService.blocksAccess)
 
                 Button(AppLocalization.string("List View")) {
-                    NotificationCenter.default.post(name: .aetherSetListView, object: nil)
+                    focusOrOpenLibraryWindow()
+                    LibraryCommandCenter.shared.dispatch(.aetherSetListView)
                 }
                 .keyboardShortcut("2", modifiers: [.command, .option])
+                .disabled(appLockService.blocksAccess)
 
                 Divider()
                 Button(AppLocalization.string("Check Reachability")) {
-                    NotificationCenter.default.post(name: .aetherCheckReachability, object: nil)
+                    focusOrOpenLibraryWindow()
+                    LibraryCommandCenter.shared.dispatch(.aetherCheckReachability)
                 }
                 .keyboardShortcut("r", modifiers: [.command, .shift])
+                .disabled(appLockService.blocksAccess)
 
                 Button(AppLocalization.string("Sync Tailscale Devices")) {
-                    NotificationCenter.default.post(name: .aetherSyncTailscale, object: nil)
+                    focusOrOpenLibraryWindow()
+                    LibraryCommandCenter.shared.dispatch(.aetherSyncTailscale)
                 }
                 .keyboardShortcut("t", modifiers: [.command, .shift])
+                .disabled(appLockService.blocksAccess)
+            }
+            CommandGroup(after: .windowArrangement) {
+                Divider()
+                Button(AppLocalization.string("Show AetherScreens Library")) {
+                    focusOrOpenLibraryWindow()
+                }
+                .keyboardShortcut("0", modifiers: [.command])
             }
             CommandMenu(AppLocalization.string("Session")) {
-                let activeSession = SessionWindowManager.shared.focusedSession
+                let locked = appLockService.blocksAccess
+                let activeSession = locked ? nil : SessionWindowManager.shared.focusedSession
                 Button(AppLocalization.string(activeSession?.isObserveOnly == true ? "Switch to Control Mode" : "Observe Only")) {
+                    guard !appLockService.blocksAccess else { return }
                     activeSession?.isObserveOnly.toggle()
                 }
                 .keyboardShortcut("o", modifiers: [.command, .shift])
@@ -102,7 +168,7 @@ struct AetherScreensMainApp: App {
                 Divider()
 
                 Button(AppLocalization.string("Fit to Window")) {
-                    guard let s = activeSession else { return }
+                    guard !appLockService.blocksAccess, let s = activeSession else { return }
                     s.markUserAdjustedZoom()
                     s.zoomScale = 1
                     s.viewOffset = .zero
@@ -112,7 +178,7 @@ struct AetherScreensMainApp: App {
                 .disabled(activeSession == nil)
 
                 Button(AppLocalization.string("Actual Size")) {
-                    guard let s = activeSession else { return }
+                    guard !appLockService.blocksAccess, let s = activeSession else { return }
                     s.markUserAdjustedZoom()
                     s.zoomScale = s.actualSizeZoomScale
                 }
@@ -120,7 +186,7 @@ struct AetherScreensMainApp: App {
                 .disabled(activeSession == nil)
 
                 Button(AppLocalization.string("Zoom In")) {
-                    guard let s = activeSession else { return }
+                    guard !appLockService.blocksAccess, let s = activeSession else { return }
                     s.markUserAdjustedZoom()
                     s.zoomScale = min(max(4, s.actualSizeZoomScale), s.zoomScale * 1.25)
                 }
@@ -128,7 +194,7 @@ struct AetherScreensMainApp: App {
                 .disabled(activeSession == nil)
 
                 Button(AppLocalization.string("Zoom Out")) {
-                    guard let s = activeSession else { return }
+                    guard !appLockService.blocksAccess, let s = activeSession else { return }
                     s.markUserAdjustedZoom()
                     s.zoomScale = max(1, s.zoomScale / 1.25)
                     if s.zoomScale == 1 {
@@ -143,6 +209,7 @@ struct AetherScreensMainApp: App {
 
                 let toolbarVisible = activeSession.map { SessionWindowManager.shared.isToolbarVisible(for: $0) } ?? sessionPrefs.showSessionToolbar
                 Button(AppLocalization.string(toolbarVisible ? "Hide Session Toolbar" : "Show Session Toolbar")) {
+                    guard !appLockService.blocksAccess else { return }
                     if let s = activeSession {
                         SessionWindowManager.shared.toggleToolbar(for: s)
                     } else {
@@ -151,25 +218,31 @@ struct AetherScreensMainApp: App {
                     }
                 }
                 .keyboardShortcut("t", modifiers: [.command, .option])
+                .disabled(locked)
 
                 Button(AppLocalization.string("Show Performance HUD")) {
+                    guard !appLockService.blocksAccess else { return }
                     sessionPrefs.showPerformanceHUD.toggle()
                 }
                 .keyboardShortcut("h", modifiers: [.command, .shift])
+                .disabled(locked)
 
                 Button(AppLocalization.string("Save Screenshot")) {
+                    guard !appLockService.blocksAccess else { return }
                     activeSession?.saveScreenshotInBackground()
                 }
                 .keyboardShortcut("s", modifiers: [.command, .shift])
                 .disabled(activeSession == nil || activeSession?.hasReceivedFirstFrame != true)
 
                 Button(AppLocalization.string("Type Clipboard as Keystrokes")) {
+                    guard !appLockService.blocksAccess else { return }
                     activeSession?.syncClipboardToMac()
                 }
                 .keyboardShortcut("v", modifiers: [.command, .shift])
                 .disabled(activeSession == nil || activeSession?.isObserveOnly == true)
 
                 Button(AppLocalization.string(activeSession?.isRemoteAudioMuted == true ? "Unmute Remote Audio" : "Mute Remote Audio")) {
+                    guard !appLockService.blocksAccess else { return }
                     activeSession?.toggleRemoteAudioMute()
                 }
                 .keyboardShortcut("m", modifiers: [.command, .shift])
@@ -178,41 +251,55 @@ struct AetherScreensMainApp: App {
                 Divider()
 
                 Button(AppLocalization.string("Reconnect")) {
+                    guard !appLockService.blocksAccess else { return }
                     activeSession?.reconnectSession()
                 }
                 .keyboardShortcut("r", modifiers: [.command])
                 .disabled(activeSession == nil)
 
                 Button(AppLocalization.string("Disconnect")) {
-                    guard let id = sessionRegistry.activeSessionID else { return }
+                    guard !appLockService.blocksAccess,
+                          let id = sessionRegistry.activeSessionID else { return }
                     SessionWindowManager.shared.close(id)
                 }
                 .keyboardShortcut("w", modifiers: [.command, .shift])
                 .disabled(activeSession == nil)
             }
         }
-        #endif
 
-        #if os(macOS)
         MenuBarExtra("AetherScreens", systemImage: "display.2") {
-            MenuBarQuickConnectView()
+            MenuBarQuickConnectView(onShowLibrary: { focusOrOpenLibraryWindow() })
+                .onAppear {
+                    appDelegate.onReopenLibrary = { focusOrOpenLibraryWindow() }
+                }
+        }
+        #else
+        WindowGroup("AetherScreens", id: "library") {
+            DeviceListView()
+                .aetherThemeRoot()
         }
         #endif
     }
-    private func focusLibraryWindow() {
+
+    #if os(macOS)
+    private func focusOrOpenLibraryWindow() {
         NSApplication.shared.activate(ignoringOtherApps: true)
-        if let window = NSApplication.shared.windows.first(where: {
-            $0.canBecomeMain && !SessionWindowManager.shared.isManagedWindow($0)
+        if let window = LibraryCommandCenter.shared.activeLibraryWindow(excluding: {
+            SessionWindowManager.shared.isManagedWindow($0)
         }) {
             if window.isMiniaturized { window.deminiaturize(nil) }
             window.makeKeyAndOrderFront(nil)
+        } else {
+            openWindow(id: "library")
         }
     }
+    #endif
 }
 
 #if os(macOS)
 @MainActor
 private struct MenuBarQuickConnectView: View {
+    let onShowLibrary: () -> Void
     @Environment(\.openWindow) private var openWindow
     @ObservedObject private var sessionRegistry = SessionRegistry.shared
     @ObservedObject private var appLockService = AppLockService.shared
@@ -247,6 +334,7 @@ private struct MenuBarQuickConnectView: View {
                     ForEach(computers) { device in
                         Button {
                             NSApplication.shared.activate(ignoringOtherApps: true)
+                            DeviceStore.shared.recordConnection(for: device)
                             let password = DeviceStore.shared.getPassword(for: device)
                             let session = SessionViewModel(device: device, password: password)
                             SessionWindowManager.shared.open(session)
@@ -262,15 +350,7 @@ private struct MenuBarQuickConnectView: View {
         }
         Divider()
         Button(AppLocalization.string("Show AetherScreens Library")) {
-            NSApplication.shared.activate(ignoringOtherApps: true)
-            if let window = NSApplication.shared.windows.first(where: {
-                $0.canBecomeMain && !SessionWindowManager.shared.isManagedWindow($0)
-            }) {
-                if window.isMiniaturized { window.deminiaturize(nil) }
-                window.makeKeyAndOrderFront(nil)
-            } else {
-                openWindow(id: "library")
-            }
+            onShowLibrary()
         }
         .keyboardShortcut("0", modifiers: [.command])
         .onReceive(NotificationCenter.default.publisher(for: DeviceStore.didChangeNotification, object: DeviceStore.shared)) { _ in

@@ -33,14 +33,18 @@ enum ARDAuthCrypto {
         }
         // A 256-bit private exponent supplies 128-bit work factor without a 4096-bit exponent.
         var random = [UInt8](repeating: 0, count: min(prime.count, 32))
+        defer { random.withUnsafeMutableBytes { if let p = $0.baseAddress { memset(p, 0, $0.count) } } }
         guard SecRandomCopyBytes(kSecRandomDefault, random.count, &random) == errSecSuccess else {
             throw Failure.randomFailed
         }
         let exponent = BigUInt(Data(random)) % (modulus - 3) + 2
         let publicKey = BigUInt(generator).power(exponent, modulus: modulus)
         let secret = padded(serverKey.power(exponent, modulus: modulus), length: prime.count)
-        let key = Array(Insecure.MD5.hash(data: secret))
+        var key = Array(Insecure.MD5.hash(data: secret))
+        let wrapKeyData = Data(key)
+        defer { key.withUnsafeMutableBytes { if let p = $0.baseAddress { memset(p, 0, $0.count) } } }
         var credentials = [UInt8](repeating: 0, count: 128)
+        defer { credentials.withUnsafeMutableBytes { if let p = $0.baseAddress { memset(p, 0, $0.count) } } }
         guard SecRandomCopyBytes(kSecRandomDefault, credentials.count, &credentials) == errSecSuccess else {
             throw Failure.randomFailed
         }
@@ -55,7 +59,7 @@ enum ARDAuthCrypto {
                              credentials, credentials.count, &encrypted, encrypted.count, &written)
         guard status == kCCSuccess, written == 128 else { throw Failure.encryptionFailed }
         return Exchange(response: Data(encrypted) + padded(publicKey, length: prime.count),
-                        wrapKey: Data(key))
+                        wrapKey: wrapKeyData)
     }
 
     static func padded(_ value: BigUInt, length: Int) -> Data {

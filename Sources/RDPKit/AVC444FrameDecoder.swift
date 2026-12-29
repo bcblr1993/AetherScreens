@@ -55,10 +55,14 @@ final class RDPAVC444FrameStore {
         var bottom: UInt16
     }
 
+    private static let maximumMainFrameCount = 8
+
     private var mainFrames: [MainFrameKey: RDPYUV420Frame] = [:]
+    private var mainFrameOrder: [MainFrameKey] = []
 
     func reset() {
         mainFrames.removeAll()
+        mainFrameOrder.removeAll()
     }
 
     func reconstruct(
@@ -120,6 +124,13 @@ final class RDPAVC444FrameStore {
             throw RDPAVC444DecodeError.invalidYUV420Layout
         }
         if layout != .chroma420Only {
+            if mainFrames[mainFrameKey] == nil {
+                while mainFrames.count >= Self.maximumMainFrameCount, !mainFrameOrder.isEmpty {
+                    let oldest = mainFrameOrder.removeFirst()
+                    mainFrames.removeValue(forKey: oldest)
+                }
+                mainFrameOrder.append(mainFrameKey)
+            }
             mainFrames[mainFrameKey] = mainFrame
         }
         let chromaMask = chromaFrame.map { _ in

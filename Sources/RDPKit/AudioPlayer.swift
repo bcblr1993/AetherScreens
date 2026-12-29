@@ -125,7 +125,11 @@ public final class RDPAudioPlayer {
         audioBufferList.pointee.mBuffers.mDataByteSize = UInt32(audioByteCount)
 
         if !engine.isRunning {
+            engine.prepare()
             try engine.start()
+        }
+        guard engine.isRunning, player.engine === engine else {
+            return false
         }
 
         let scheduledFrameCount = AVAudioFramePosition(frameCount)
@@ -140,7 +144,7 @@ public final class RDPAudioPlayer {
             }
         }
 
-        if !player.isPlaying {
+        if engine.isRunning && !player.isPlaying {
             player.play()
         }
         return true

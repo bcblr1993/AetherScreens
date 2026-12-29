@@ -264,13 +264,13 @@ public struct MacKeyboardToolbar: View {
             .accessibilityLabel(AppLocalization.string("Actions"))
         case .command: ModifierKeyButton(symbol: "⌘", label: "Cmd", state: viewModel.cmdState, compact: usesSideDock) { viewModel.cycleCmd() }
         case .option: ModifierKeyButton(symbol: "⌥", label: "Opt", state: viewModel.optState, compact: usesSideDock) { viewModel.cycleOption() }
-        case .control: ModifierKeyButton(symbol: "⌃", label: "Ctrl", state: viewModel.ctrlState) { viewModel.cycleControl() }
+        case .control: ModifierKeyButton(symbol: "⌃", label: "Ctrl", state: viewModel.ctrlState, compact: usesSideDock) { viewModel.cycleControl() }
         case .shift: ModifierKeyButton(symbol: "⇧", label: "Shift", state: viewModel.shiftState, compact: usesSideDock) { viewModel.cycleShift() }
         case .escape: ActionButton(title: "esc") { viewModel.sendKeyTap(MacKeyMap.escape) }
         case .tab: ActionButton(title: usesSideDock ? nil : "tab", icon: usesSideDock ? "arrow.right.to.line" : nil, repeatKey: MacKeyMap.tab, repeatSession: viewModel) { viewModel.sendKeyTap(MacKeyMap.tab) }
         case .space: ActionButton(title: "space", repeatKey: MacKeyMap.space, repeatSession: viewModel) { viewModel.sendKeyTap(MacKeyMap.space) }
         case .enter: ActionButton(title: usesSideDock ? nil : "return", icon: usesSideDock ? "return" : nil) { viewModel.sendKeyTap(MacKeyMap.return) }
-        case .delete: ActionButton(title: usesSideDock ? nil : "del", icon: usesSideDock ? "delete.left" : nil, repeatKey: MacKeyMap.delete, repeatSession: viewModel) { viewModel.sendKeyTap(MacKeyMap.delete) }
+        case .delete: ActionButton(title: usesSideDock ? nil : "del", icon: usesSideDock ? "delete.left" : nil, repeatKey: MacKeyMap.backspace, repeatSession: viewModel) { viewModel.sendKeyTap(MacKeyMap.backspace) }
         case .left: ActionButton(icon: "arrow.left", repeatKey: MacKeyMap.arrowLeft, repeatSession: viewModel) { viewModel.sendKeyTap(MacKeyMap.arrowLeft) }
         case .up: ActionButton(icon: "arrow.up", repeatKey: MacKeyMap.arrowUp, repeatSession: viewModel) { viewModel.sendKeyTap(MacKeyMap.arrowUp) }
         case .down: ActionButton(icon: "arrow.down", repeatKey: MacKeyMap.arrowDown, repeatSession: viewModel) { viewModel.sendKeyTap(MacKeyMap.arrowDown) }

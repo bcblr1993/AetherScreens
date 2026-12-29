@@ -33,12 +33,15 @@ final class RDPClearCodecDecoder {
     private static let validFlagsMask: UInt8 = 0x07
     private static let maximumGlyphIndex: UInt16 = 3_999
     private static let maximumGlyphPixelCount = 1_024 * 1_024
+    private static let maximumGlyphCacheBytes = 64 * 1024 * 1024
 
     private struct VBarEntry {
         var bgraData: Data
     }
 
     private var glyphCache: [UInt16: RDPClearCodecBitmap] = [:]
+    private var glyphInsertionOrder: [UInt16] = []
+    private var glyphCacheByteCount = 0
     private var vBarStorage: [Int: VBarEntry] = [:]
     private var shortVBarStorage: [Int: VBarEntry] = [:]
     private var vBarStorageCursor = 0
@@ -88,7 +91,7 @@ final class RDPClearCodecDecoder {
 
         guard cursor.remaining > 0 else {
             if let glyphIndex {
-                glyphCache[glyphIndex] = bitmap
+                storeGlyph(bitmap, at: glyphIndex)
             }
             expectedSequenceNumber &+= 1
             return bitmap
@@ -110,10 +113,28 @@ final class RDPClearCodecDecoder {
         try decodeSubcodecLayer(subcodecData, into: &bitmap)
 
         if let glyphIndex {
-            glyphCache[glyphIndex] = bitmap
+            storeGlyph(bitmap, at: glyphIndex)
         }
         expectedSequenceNumber &+= 1
         return bitmap
+    }
+
+    private func storeGlyph(_ bitmap: RDPClearCodecBitmap, at index: UInt16) {
+        if let existing = glyphCache.removeValue(forKey: index) {
+            glyphCacheByteCount -= existing.bgraData.count
+        }
+        let incomingBytes = bitmap.bgraData.count
+        guard incomingBytes <= Self.maximumGlyphCacheBytes else { return }
+        while glyphCacheByteCount + incomingBytes > Self.maximumGlyphCacheBytes,
+              !glyphInsertionOrder.isEmpty {
+            let oldest = glyphInsertionOrder.removeFirst()
+            if let removed = glyphCache.removeValue(forKey: oldest) {
+                glyphCacheByteCount -= removed.bgraData.count
+            }
+        }
+        glyphCache[index] = bitmap
+        glyphInsertionOrder.append(index)
+        glyphCacheByteCount += incomingBytes
     }
 
     static func summarize(_ data: Data) throws -> RDPClearCodecStreamSummary {

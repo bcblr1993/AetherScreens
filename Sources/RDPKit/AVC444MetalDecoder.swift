@@ -25,11 +25,21 @@ final class RDPAVC444MetalDecoder {
         var regionCount: UInt32
     }
 
+    private struct PixelBufferPoolKey: Hashable {
+        var width: Int
+        var height: Int
+    }
+
+    private static let maximumMainFrameCount = 8
+
     private let device: MTLDevice
     private let commandQueue: MTLCommandQueue
     private let pipeline: MTLComputePipelineState
     private var textureCache: CVMetalTextureCache?
     private var mainFrames: [MainFrameKey: CVPixelBuffer] = [:]
+    private var mainFrameOrder: [MainFrameKey] = []
+    private var outputPoolKey: PixelBufferPoolKey?
+    private var outputPool: CVPixelBufferPool?
 
     init?() {
         guard let device = MTLCreateSystemDefaultDevice(),
@@ -57,9 +67,23 @@ final class RDPAVC444MetalDecoder {
 
     func reset() {
         mainFrames.removeAll()
+        mainFrameOrder.removeAll()
+        outputPool = nil
+        outputPoolKey = nil
         if let textureCache {
             CVMetalTextureCacheFlush(textureCache, 0)
         }
+    }
+
+    private func recordMainFrame(_ buffer: CVPixelBuffer, for key: MainFrameKey) {
+        if mainFrames[key] == nil {
+            while mainFrames.count >= Self.maximumMainFrameCount, !mainFrameOrder.isEmpty {
+                let oldest = mainFrameOrder.removeFirst()
+                mainFrames.removeValue(forKey: oldest)
+            }
+            mainFrameOrder.append(key)
+        }
+        mainFrames[key] = buffer
     }
 
     func storeMainFrame(
@@ -81,11 +105,11 @@ final class RDPAVC444MetalDecoder {
         else {
             throw RDPAVC444DecodeError.invalidYUV420Layout
         }
-        mainFrames[mainFrameKey(
+        recordMainFrame(imageBuffer, for: mainFrameKey(
             surfaceID: surfaceID,
             codecID: codecID,
             destinationRect: destinationRect
-        )] = imageBuffer
+        ))
     }
 
     func decode(
@@ -143,10 +167,15 @@ final class RDPAVC444MetalDecoder {
             throw RDPAVC444DecodeError.mismatchedSubframeDimensions
         }
         if layout != .chroma420Only {
-            mainFrames[key] = firstImageBuffer
+            recordMainFrame(firstImageBuffer, for: key)
         }
 
         let output = try makeOutputPixelBuffer(width: width, height: height)
+        defer {
+            if let textureCache {
+                CVMetalTextureCacheFlush(textureCache, 0)
+            }
+        }
         let mainTextures = try makeNV12Textures(mainImageBuffer)
         let auxiliaryTextures = try auxiliaryImageBuffer.map(makeNV12Textures) ?? mainTextures
         let outputTexture = try makeTexture(
@@ -160,11 +189,13 @@ final class RDPAVC444MetalDecoder {
             SIMD4<UInt32>(UInt32($0.left), UInt32($0.top), UInt32($0.right), UInt32($0.bottom))
         }
         let bufferedRegions = regions.isEmpty ? [SIMD4<UInt32>(repeating: 0)] : regions
-        let regionBuffer = device.makeBuffer(
+        guard let regionBuffer = device.makeBuffer(
             bytes: bufferedRegions,
             length: bufferedRegions.count * MemoryLayout<SIMD4<UInt32>>.stride,
             options: .storageModeShared
-        )
+        ) else {
+            throw RDPAVC444MetalDecodeError.commandCreationFailed
+        }
         var parameters = Parameters(
             width: UInt32(width),
             height: UInt32(height),
@@ -224,6 +255,42 @@ final class RDPAVC444MetalDecoder {
     }
 
     private func makeOutputPixelBuffer(width: Int, height: Int) throws -> CVPixelBuffer {
+        let poolKey = PixelBufferPoolKey(width: width, height: height)
+        if outputPoolKey != poolKey || outputPool == nil {
+            var createdPool: CVPixelBufferPool?
+            let poolAttributes: [CFString: Any] = [
+                kCVPixelBufferPoolMinimumBufferCountKey: 3,
+            ]
+            let bufferAttributes: [CFString: Any] = [
+                kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_32BGRA,
+                kCVPixelBufferWidthKey: width,
+                kCVPixelBufferHeightKey: height,
+                kCVPixelBufferMetalCompatibilityKey: true,
+                kCVPixelBufferIOSurfacePropertiesKey: [:],
+            ]
+            let poolStatus = CVPixelBufferPoolCreate(
+                kCFAllocatorDefault,
+                poolAttributes as CFDictionary,
+                bufferAttributes as CFDictionary,
+                &createdPool
+            )
+            if poolStatus == kCVReturnSuccess, let createdPool {
+                outputPool = createdPool
+                outputPoolKey = poolKey
+            } else {
+                outputPool = nil
+                outputPoolKey = nil
+            }
+        }
+
+        if let outputPool {
+            var pooledBuffer: CVPixelBuffer?
+            let status = CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, outputPool, &pooledBuffer)
+            if status == kCVReturnSuccess, let pooledBuffer {
+                return pooledBuffer
+            }
+        }
+
         var pixelBuffer: CVPixelBuffer?
         let status = CVPixelBufferCreate(
             kCFAllocatorDefault,

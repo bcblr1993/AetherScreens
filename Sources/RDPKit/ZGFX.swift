@@ -196,17 +196,30 @@ final class RDPZGFXDecompressor {
         }
     }
 
+    private static let maximumMultipartDecodedByteCount = 64 * 1024 * 1024
+
     private func decodeMultipartSegments(_ cursor: inout ByteCursor) throws -> Data {
         let segmentCount = try Int(cursor.readLittleEndianUInt16())
         let uncompressedSize = try Int(cursor.readLittleEndianUInt32())
+        guard segmentCount > 0,
+              uncompressedSize >= 0,
+              uncompressedSize <= Self.maximumMultipartDecodedByteCount
+        else {
+            throw RDPDecodeError.invalidRDPGFXPDU
+        }
         var decoded = Data()
+        decoded.reserveCapacity(min(uncompressedSize, 4 * 1024 * 1024))
 
         for _ in 0 ..< segmentCount {
             let segmentSize = try Int(cursor.readLittleEndianUInt32())
             guard segmentSize > 0, segmentSize <= cursor.remaining else {
                 throw RDPDecodeError.invalidRDPGFXPDU
             }
-            try decoded.append(decodeSegment(cursor.readData(count: segmentSize)))
+            let segment = try decodeSegment(cursor.readData(count: segmentSize))
+            guard decoded.count <= uncompressedSize - segment.count else {
+                throw RDPDecodeError.invalidRDPGFXPDU
+            }
+            decoded.append(segment)
         }
 
         guard decoded.count == uncompressedSize, cursor.remaining == 0 else {

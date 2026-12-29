@@ -18,10 +18,12 @@ public struct SavedComputerQuery: EntityQuery {
     public init() { self.store = .shared }
     public init(store: DeviceStore) { self.store = store }
     @MainActor public func entities(for identifiers: [UUID]) async throws -> [SavedComputerEntity] {
+        guard !AppLockService.shared.blocksAccess else { return [] }
         store.loadDevices()
         return identifiers.compactMap { id in store.devices.first { $0.id == id }.map(SavedComputerEntity.init) }
     }
     @MainActor public func suggestedEntities() async throws -> [SavedComputerEntity] {
+        guard !AppLockService.shared.blocksAccess else { return [] }
         store.loadDevices()
         return store.devices.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
             .map(SavedComputerEntity.init)

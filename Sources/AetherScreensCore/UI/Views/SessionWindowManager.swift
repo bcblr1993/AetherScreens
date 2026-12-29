@@ -295,36 +295,71 @@ public final class SessionWindowManager: NSObject, NSWindowDelegate {
         programmaticClosingIDs.remove(id)
         if let session = registry.remove(id) {
             closeAuxiliaryDisplayWindows(for: session.device.id)
-            session.endSession()
-            session.client.disconnect()
-            session.rdpClient?.disconnect()
+            if !session.isDisconnectRequested {
+                // Only force-disconnect when the window was closed directly without
+                // going through `requestDisconnect()`, so graceful disconnect actions
+                // (Lock Screen / Log Out / Hot Corner) can finish flushing first.
+                session.endSession()
+                session.client.disconnect()
+                session.rdpClient?.disconnect()
+            }
         }
         controllers.removeValue(forKey: id)
         toolbarControllers.removeValue(forKey: id)
     }
 }
 
+@MainActor
+private final class AuxiliaryDisplayMetalHost: ObservableObject {
+    let renderer: MetalScreenRenderer?
+
+    init(framebuffer: Framebuffer) {
+        let r = MetalScreenRenderer(metrics: PerformanceMetrics())
+        r?.framebuffer = framebuffer
+        self.renderer = r
+    }
+
+    func release() {
+        renderer?.releaseSessionResources()
+    }
+}
+
 private struct AuxiliaryDisplayWindowView: View {
     @ObservedObject var session: SessionViewModel
     let display: DisplayInfo
-    @State private var frameTick: UInt64 = 0
+    @StateObject private var metalHost: AuxiliaryDisplayMetalHost
+    @State private var fallbackTick: UInt64 = 0
+
+    init(session: SessionViewModel, display: DisplayInfo) {
+        self.session = session
+        self.display = display
+        _metalHost = StateObject(wrappedValue: AuxiliaryDisplayMetalHost(framebuffer: session.framebuffer))
+    }
 
     var body: some View {
         GeometryReader { geometry in
             ZStack {
                 Color.black.ignoresSafeArea()
-                if let cgImage = croppedDisplayImage {
+                if let renderer = metalHost.renderer {
+                    MetalScreenView(renderer: renderer, sourceRect: display.id == 0 ? nil : display.bounds)
+                        .onReceive(session.frameUpdates) { _ in
+                            renderer.notifyFrameUpdated()
+                        }
+                        .onDisappear {
+                            metalHost.release()
+                        }
+                } else if let cgImage = croppedFallbackImage {
                     Image(decorative: cgImage, scale: 1.0)
                         .resizable()
                         .aspectRatio(contentMode: .fit)
-                        .id(frameTick)
+                        .id(fallbackTick)
+                        .onReceive(session.frameUpdates) { _ in
+                            fallbackTick &+= 1
+                        }
                 } else {
                     ProgressView()
                         .tint(.white)
                 }
-            }
-            .onReceive(session.frameUpdates) { _ in
-                frameTick &+= 1
             }
             .contentShape(Rectangle())
             .gesture(
@@ -350,7 +385,7 @@ private struct AuxiliaryDisplayWindowView: View {
         }
     }
 
-    private var croppedDisplayImage: CGImage? {
+    private var croppedFallbackImage: CGImage? {
         guard let full = session.currentImage ?? session.framebuffer.makeCGImage() else { return nil }
         guard display.id != 0 else { return full }
         let fullRect = CGRect(x: 0, y: 0, width: full.width, height: full.height)

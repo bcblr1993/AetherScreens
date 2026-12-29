@@ -584,7 +584,6 @@
 
 "Authenticate to access your remote computers and saved credentials." = "Authenticate to access your remote computers and saved credentials.";
 
-"Unlock" = "Unlock";
 
 "Unlock AetherScreens to access your remote computers" = "Unlock AetherScreens to access your remote computers";
 
@@ -759,7 +758,6 @@
 "Switch to Grid View" = "Switch to Grid View";
 "Switch to List View" = "Switch to List View";
 "All Tags" = "All Tags";
-"AetherScreens is Locked" = "AetherScreens is Locked";
 "No saved computers yet" = "No saved computers yet";
 "Show AetherScreens Library" = "Show AetherScreens Library";
 "Library" = "Library";
@@ -819,10 +817,8 @@
 "Enable Curtain Mode on Connect" = "Enable Curtain Mode on Connect";
 "Curtain Message (Optional)" = "Curtain Message (Optional)";
 "Smart Filter" = "Smart Filter";
-"All Computers" = "All Computers";
 "Online Only" = "Online Only";
 "SSH Tunneled" = "SSH Tunneled";
-"Tailscale Nodes" = "Tailscale Nodes";
 "Connected in Last 7 Days" = "Connected in Last 7 Days";
 "Wake All Wakeable Computers" = "Wake All Wakeable Computers";
 "Sent Wake-on-LAN to %d computer(s)" = "Sent Wake-on-LAN to %d computer(s)";
@@ -836,17 +832,10 @@
 "No saved snippets yet" = "No saved snippets yet";
 "Reset Defaults" = "Reset Defaults";
 "Could not read ~/.ssh/config" = "Could not read ~/.ssh/config";
-"Wake-on-LAN Magic Packet sent to %@" = "Wake-on-LAN Magic Packet sent to %@";
-"Failed to send Wake-on-LAN packet. Check MAC format." = "Failed to send Wake-on-LAN packet. Check MAC format.";
-"Could not remove the SSH password from Keychain. The computer was kept." = "Could not remove the SSH password from Keychain. The computer was kept.";
-"No matching computers" = "No matching computers";
 "Reset Filters" = "Reset Filters";
-"Send" = "Send";
-"Edit" = "Edit";
 "Tag" = "Tag";
 "Tag Name (e.g. Prod, Lab)" = "Tag Name (e.g. Prod, Lab)";
 "Computers" = "Computers";
-"Select All" = "Select All";
 "Clear Selection" = "Clear Selection";
 "Assign Tag" = "Assign Tag";
 "Remove Tag" = "Remove Tag";
@@ -989,3 +978,6 @@
 "Copy a file in Windows (Ctrl+C), then click Download to Mac below. Remote file copies stay inside Windows by default and never auto-download unless requested." = "Copy a file in Windows (Ctrl+C), then click Download to Mac below. Remote file copies stay inside Windows by default and never auto-download unless requested.";
 "Text clipboard sync runs automatically; remote file copies stay on the remote computer by default unless pulled manually or automatic file download is enabled." = "Text clipboard sync runs automatically; remote file copies stay on the remote computer by default unless pulled manually or automatic file download is enabled.";
 "Tip: Copy a file in Windows (Ctrl+C), then choose File Transfer > Receive File or Folder to download it to your Mac." = "Tip: Copy a file in Windows (Ctrl+C), then choose File Transfer > Receive File or Folder to download it to your Mac.";
+"Tap Share to save or open received files." = "Tap Share to save or open received files.";
+"Share Received Files" = "Share Received Files";
+"Download" = "Download";

@@ -118,12 +118,27 @@ struct CarouselKeyboardToolbar: View {
                                 .accessibilityIdentifier("carousel-edit-" + title)
                         }
                     case .shortcuts:
-                        ForEach(MacKeyMap.MacShortcut.allCases) { shortcut in
-                            Button { viewModel.executeShortcut(shortcut) } label: {
-                                Label(AppLocalization.string(shortcut.rawValue), systemImage: shortcut.iconName)
+                        if viewModel.isRDP {
+                            Button { viewModel.sendCtrlAltDelete() } label: {
+                                Label(AppLocalization.string("Ctrl-Alt-Delete"), systemImage: "lock.shield")
                                     .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                             }
-                            .accessibilityIdentifier("carousel-shortcut-" + shortcut.id)
+                            .accessibilityIdentifier("carousel-shortcut-ctrl-alt-del")
+                            ForEach(MacKeyMap.WindowsShortcut.allCases) { shortcut in
+                                Button { viewModel.executeWindowsShortcut(shortcut) } label: {
+                                    Label(AppLocalization.string(shortcut.rawValue), systemImage: shortcut.iconName)
+                                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                                }
+                                .accessibilityIdentifier("carousel-shortcut-" + shortcut.id)
+                            }
+                        } else {
+                            ForEach(MacKeyMap.MacShortcut.allCases) { shortcut in
+                                Button { viewModel.executeShortcut(shortcut) } label: {
+                                    Label(AppLocalization.string(shortcut.rawValue), systemImage: shortcut.iconName)
+                                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                                }
+                                .accessibilityIdentifier("carousel-shortcut-" + shortcut.id)
+                            }
                         }
                     case .typing:
                         CarouselTextInput(viewModel: viewModel)

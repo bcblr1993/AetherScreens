@@ -9,6 +9,10 @@ struct FileDownloadSheet: View {
     @State private var remotePath = ""
     @State private var destination: URL?
     @State private var selectingFolder = false
+    #if !os(macOS)
+    @State private var sharingURLs: [URL] = []
+    @State private var showingShareSheet = false
+    #endif
     @FocusState private var pathFocused: Bool
 
     private var tokens: AetherThemeTokens {
@@ -17,7 +21,11 @@ struct FileDownloadSheet: View {
 
     init(viewModel: SessionViewModel) {
         self.viewModel = viewModel
+        #if os(macOS)
         let defaultDest = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
+        #else
+        let defaultDest = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+        #endif
         _destination = State(initialValue: defaultDest)
     }
 
@@ -158,6 +166,11 @@ struct FileDownloadSheet: View {
             case .failure: viewModel.fileDownloadNotice = AppLocalization.string("Could not open the file picker.")
             }
         }
+        #if !os(macOS)
+        .sheet(isPresented: $showingShareSheet) {
+            DownloadedFileShareSheet(urls: sharingURLs)
+        }
+        #endif
     }
 
     private var headerView: some View {
@@ -199,7 +212,11 @@ struct FileDownloadSheet: View {
             Button {
                 _ = viewModel.pullRemoteClipboardFilesToLocal()
             } label: {
+                #if os(macOS)
                 Text(AppLocalization.string("Download to Mac"))
+                #else
+                Text(AppLocalization.string("Download"))
+                #endif
             }
             .buttonStyle(AetherPrimaryCapsuleButtonStyle(tokens: tokens))
             .disabled(!viewModel.canPullRemoteClipboardFiles)
@@ -256,12 +273,24 @@ struct FileDownloadSheet: View {
                     .font(.system(size: 12.5, weight: .semibold))
                     .foregroundStyle(tokens.inkPrimaryColor)
                 Spacer()
+                #if canImport(AppKit)
                 Button {
                     viewModel.revealDownloadedFiles()
                 } label: {
                     Label(AppLocalization.string("Show in Finder"), systemImage: "folder")
                 }
                 .buttonStyle(AetherSecondaryCapsuleButtonStyle(tokens: tokens))
+                #else
+                if !viewModel.downloadedRemoteFiles.isEmpty {
+                    Button {
+                        sharingURLs = viewModel.downloadedRemoteFiles
+                        showingShareSheet = true
+                    } label: {
+                        Label(AppLocalization.string("Share"), systemImage: "square.and.arrow.up")
+                    }
+                    .buttonStyle(AetherSecondaryCapsuleButtonStyle(tokens: tokens))
+                }
+                #endif
             }
 
             if viewModel.downloadedRemoteFiles.isEmpty {
@@ -282,12 +311,22 @@ struct FileDownloadSheet: View {
                         Button {
                             #if canImport(AppKit)
                             NSWorkspace.shared.activateFileViewerSelecting([url])
+                            #else
+                            sharingURLs = [url]
+                            showingShareSheet = true
                             #endif
                         } label: {
                             Image(systemName: "arrow.up.right.square")
                                 .foregroundStyle(tokens.inkMutedColor)
+                                .frame(minWidth: 32, minHeight: 32)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        #if canImport(AppKit)
+                        .accessibilityLabel(AppLocalization.string("Show in Finder"))
+                        #else
+                        .accessibilityLabel(AppLocalization.string("Share"))
+                        #endif
                     }
                     .padding(10)
                     .background(tokens.panelColor, in: RoundedRectangle(cornerRadius: 10, style: .continuous))

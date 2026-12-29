@@ -46,6 +46,20 @@ struct X224ConnectionRequest: Equatable, Sendable {
         self.correlationID = correlationID
     }
 
+    static let maximumTrailingByteCount = Int(UInt8.max) - 6
+
+    func canEncodeTPKT() -> Bool {
+        var negotiationRequest = negotiationRequest
+        let correlationInfo = encodedCorrelationInfo(correlationID)
+        let routingToken = normalizedRoutingToken(routingToken)
+        if correlationInfo != nil {
+            negotiationRequest.flags |= RDPNegotiationRequestFlags.correlationInfoPresent
+        }
+        let negotiation = negotiationRequest.encoded()
+        let trailingByteCount = (routingToken?.count ?? 0) + negotiation.count + (correlationInfo?.count ?? 0)
+        return trailingByteCount <= Self.maximumTrailingByteCount
+    }
+
     func encodedTPKT() -> Data {
         var negotiationRequest = negotiationRequest
         let correlationInfo = encodedCorrelationInfo(correlationID)
@@ -55,7 +69,7 @@ struct X224ConnectionRequest: Equatable, Sendable {
         }
         let negotiation = negotiationRequest.encoded()
         let trailingByteCount = (routingToken?.count ?? 0) + negotiation.count + (correlationInfo?.count ?? 0)
-        precondition(trailingByteCount <= Int(UInt8.max) - 6)
+        precondition(trailingByteCount <= Self.maximumTrailingByteCount)
 
         var tpdu = Data()
         tpdu.appendUInt8(UInt8(6 + trailingByteCount))

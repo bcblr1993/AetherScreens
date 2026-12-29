@@ -46,7 +46,8 @@ struct DisplayQualitySettingsView: View {
         #if os(macOS)
         .frame(width: 468, height: viewModel.isRDP ? 404 : 332)
         #else
-        .frame(minWidth: 440, idealWidth: 460, maxWidth: 500)
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
         #endif
     }
 
@@ -139,6 +140,7 @@ struct DisplayQualitySettingsView: View {
                 HStack(spacing: 10) {
                     let isFit = abs(viewModel.zoomScale - 1.0) < 0.01
                     Button {
+                        viewModel.markUserAdjustedZoom()
                         viewModel.zoomScale = 1.0
                         viewModel.viewOffset = .zero
                         viewModel.isPanningViewport = false
@@ -153,6 +155,7 @@ struct DisplayQualitySettingsView: View {
 
                     let isActual = abs(viewModel.zoomScale - viewModel.actualSizeZoomScale) < 0.01
                     Button {
+                        viewModel.markUserAdjustedZoom()
                         viewModel.zoomScale = viewModel.actualSizeZoomScale
                     } label: {
                         HStack(spacing: 6) {

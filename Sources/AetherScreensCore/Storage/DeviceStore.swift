@@ -16,9 +16,21 @@ public final class DeviceStore: @unchecked Sendable {
     private let userDefaults: UserDefaults
     private let keychain: KeychainStore
     let sshCredentials: SSHCredentialStore
-    private let lock = NSLock()
+    private let lock = NSRecursiveLock()
 
-    public private(set) var devices: [RemoteDevice] = []
+    private var _devices: [RemoteDevice] = []
+    public var devices: [RemoteDevice] {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return _devices
+        }
+        set {
+            lock.lock()
+            _devices = newValue
+            lock.unlock()
+        }
+    }
 
     /// - Parameter legacySources: defaults searched for a TailScreens device list when nothing is stored yet.
     public init(userDefaults: UserDefaults = .standard,
@@ -262,6 +274,7 @@ public final class DeviceStore: @unchecked Sendable {
         for item in imported {
             if let idx = devices.firstIndex(where: { $0.id == item.id || ($0.host.caseInsensitiveCompare(item.host) == .orderedSame && $0.port == item.port) }) {
                 let existing = devices[idx]
+                captureCredentialBindings(for: [existing])
                 let merged = RemoteDevice(
                     id: existing.id,
                     name: item.name,
@@ -283,8 +296,9 @@ public final class DeviceStore: @unchecked Sendable {
                     remoteAudioEnabled: item.remoteAudioEnabled ?? existing.remoteAudioEnabled,
                     autoFitResolution: item.autoFitResolution ?? existing.autoFitResolution,
                     wakeBeforeConnect: item.wakeBeforeConnect ?? existing.wakeBeforeConnect,
-                    sharedDirectoryPath: item.sharedDirectoryPath ?? existing.sharedDirectoryPath,
-                    sharedDirectoryReadOnly: item.sharedDirectoryReadOnly ?? existing.sharedDirectoryReadOnly,
+                    // Never allow an untrusted imported archive to enable or widen local folder sharing.
+                    sharedDirectoryPath: existing.sharedDirectoryPath,
+                    sharedDirectoryReadOnly: existing.sharedDirectoryReadOnly,
                     notes: item.notes ?? existing.notes,
                     curtainOnConnect: item.curtainOnConnect ?? existing.curtainOnConnect,
                     curtainMessage: item.curtainMessage ?? existing.curtainMessage,
@@ -294,8 +308,11 @@ public final class DeviceStore: @unchecked Sendable {
                 devices[idx] = merged
                 ThumbnailStore.shared.allowThumbnails(for: existing.id)
             } else {
-                devices.append(item)
-                ThumbnailStore.shared.allowThumbnails(for: item.id)
+                var sanitized = item
+                sanitized.sharedDirectoryPath = nil
+                sanitized.sharedDirectoryReadOnly = true
+                devices.append(sanitized)
+                ThumbnailStore.shared.allowThumbnails(for: sanitized.id)
             }
         }
         persist()

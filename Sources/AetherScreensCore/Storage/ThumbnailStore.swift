@@ -155,9 +155,25 @@ public final class ThumbnailStore: @unchecked Sendable {
         let fileURL = cacheDirectory.appendingPathComponent("\(deviceId.uuidString).jpg")
         // Keep persistence ordered against removal; encoding above cannot
         // resurrect a device deleted while it was in progress.
-        try? encoded?.write(to: fileURL, options: .atomic)
+        #if os(iOS)
+        try? encoded?.write(to: fileURL, options: [.atomic, .completeFileProtection])
+        #else
+        if (try? encoded?.write(to: fileURL, options: .atomic)) != nil {
+            try? fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
+        }
+        #endif
         lock.unlock()
-        changes.send(deviceId)
+        emitChange(deviceId)
+    }
+
+    private func emitChange(_ deviceId: UUID) {
+        if Thread.isMainThread {
+            changes.send(deviceId)
+        } else {
+            DispatchQueue.main.async { [weak self] in
+                self?.changes.send(deviceId)
+            }
+        }
     }
 
     /// Re-allow saving and loading thumbnails for a device UUID when it is re-added or re-imported.
@@ -177,7 +193,7 @@ public final class ThumbnailStore: @unchecked Sendable {
             try? fileManager.removeItem(at: cacheDirectory.appendingPathComponent("\(deviceId.uuidString).\(suffix)"))
         }
         lock.unlock()
-        changes.send(deviceId)
+        emitChange(deviceId)
     }
 
     /// Evicts all in-memory thumbnail bitmaps while preserving on-disk JPEG caches.

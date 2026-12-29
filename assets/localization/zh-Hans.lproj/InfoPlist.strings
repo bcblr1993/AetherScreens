@@ -1,2 +1,2 @@
-"NSLocalNetworkUsageDescription" = "发现附近的电脑并连接其共享屏幕。";
+"NSLocalNetworkUsageDescription" = "连接局域网内的电脑以进行远程屏幕共享。";
 "NSFaceIDUsageDescription" = "使用面容 ID 解锁已保存的电脑和远程会话。";

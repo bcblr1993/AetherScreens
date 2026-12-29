@@ -202,12 +202,12 @@ final class RDPCredSSPNTLMContext {
         var message = Data()
         message.append(Self.signatureBytes)
         message.appendLittleEndianUInt32(3)
-        Self.append(field: lmField, to: &message)
-        Self.append(field: ntField, to: &message)
-        Self.append(field: domainField, to: &message)
-        Self.append(field: usernameField, to: &message)
-        Self.append(field: workstationField, to: &message)
-        Self.append(field: encryptedKeyField, to: &message)
+        try Self.append(field: lmField, to: &message)
+        try Self.append(field: ntField, to: &message)
+        try Self.append(field: domainField, to: &message)
+        try Self.append(field: usernameField, to: &message)
+        try Self.append(field: workstationField, to: &message)
+        try Self.append(field: encryptedKeyField, to: &message)
         message.appendLittleEndianUInt32(negotiatedFlags)
         message.append(negotiatedFlags & Self.negotiateVersion != 0
             ? Self.version
@@ -246,8 +246,12 @@ final class RDPCredSSPNTLMContext {
         message.append(signatureBytes)
         message.appendLittleEndianUInt32(1)
         message.appendLittleEndianUInt32(negotiateFlags)
-        append(field: MessageField(length: 0, offset: negotiatePayloadOffset), to: &message)
-        append(field: MessageField(length: 0, offset: negotiatePayloadOffset), to: &message)
+        // Fixed 0-length negotiate fields with constant header offset (40).
+        for _ in 0 ..< 2 {
+            message.appendLittleEndianUInt16(0)
+            message.appendLittleEndianUInt16(0)
+            message.appendLittleEndianUInt32(UInt32(negotiatePayloadOffset))
+        }
         message.append(version)
         return message
     }
@@ -409,6 +413,10 @@ final class RDPCredSSPNTLMContext {
         guard challengeFlags & negotiateUnicode != 0 else {
             throw RDPCredSSPError.ntlm("server did not negotiate NTLM Unicode encoding")
         }
+        guard challengeFlags & negotiateExtendedSessionSecurity != 0,
+              challengeFlags & (negotiate128 | negotiate56) != 0 else {
+            throw RDPCredSSPError.ntlm("server refused strong NTLM session security")
+        }
 
         var flags = challengeFlags & authenticateSupportedFlags
         if credentials.domain?.isEmpty == false {
@@ -423,7 +431,14 @@ final class RDPCredSSPNTLMContext {
         return field
     }
 
-    private static func append(field: MessageField, to data: inout Data) {
+    private static func append(field: MessageField, to data: inout Data) throws {
+        guard field.length >= 0,
+              field.length <= Int(UInt16.max),
+              field.offset >= 0,
+              field.offset <= Int(UInt32.max)
+        else {
+            throw RDPCredSSPError.ntlm("NTLM security buffer exceeds protocol length limit")
+        }
         data.appendLittleEndianUInt16(UInt16(field.length))
         data.appendLittleEndianUInt16(UInt16(field.length))
         data.appendLittleEndianUInt32(UInt32(field.offset))

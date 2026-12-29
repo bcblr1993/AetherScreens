@@ -53,6 +53,7 @@ public final class KeychainStore: @unchecked Sendable {
     private let serviceName: String
     private let legacyServiceName: String?
     private var inMemoryStore: [String: String] = [:]
+    private var knownMissingKeys: Set<String> = []
     private let lock = NSLock()
     private var writeOverride: ((Data, String, String) -> Bool)?
     private var readOverride: ((String, String) -> Data?)?
@@ -74,6 +75,14 @@ public final class KeychainStore: @unchecked Sendable {
         self.writeOverride = writeOverride
     }
 
+    /// Purge cached plaintext passwords and negative-lookup hints from memory (e.g. when App Lock engages).
+    public func purgeInMemoryCache() {
+        lock.lock()
+        inMemoryStore.removeAll(keepingCapacity: false)
+        knownMissingKeys.removeAll(keepingCapacity: false)
+        lock.unlock()
+    }
+
     /// Save a password for a given device ID or key.
     @discardableResult
     public func savePassword(_ password: String, forKey key: String) -> Bool {
@@ -81,6 +90,7 @@ public final class KeychainStore: @unchecked Sendable {
         defer { lock.unlock() }
 
         inMemoryStore[key] = password
+        knownMissingKeys.remove(key)
 
         guard let data = password.data(using: .utf8) else { return false }
         return writeItem(data, service: serviceName, key: key)
@@ -93,6 +103,9 @@ public final class KeychainStore: @unchecked Sendable {
 
         if let cached = inMemoryStore[key] {
             return cached
+        }
+        if knownMissingKeys.contains(key) {
+            return nil
         }
 
         if let data = readItem(service: serviceName, key: key),
@@ -113,6 +126,9 @@ public final class KeychainStore: @unchecked Sendable {
             return password
         }
 
+        if readOverride == nil {
+            knownMissingKeys.insert(key)
+        }
         return nil
     }
 
@@ -123,6 +139,7 @@ public final class KeychainStore: @unchecked Sendable {
         defer { lock.unlock() }
 
         inMemoryStore.removeValue(forKey: key)
+        knownMissingKeys.insert(key)
 
         if let legacyServiceName {
             deleteItem(service: legacyServiceName, key: key)
@@ -161,10 +178,13 @@ public final class KeychainStore: @unchecked Sendable {
         let attributes: [String: Any] = [kSecValueData as String: data]
         var addQuery = query
         addQuery[kSecValueData as String] = data
-        addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
-        let status = Self.upsert(
-            update: { SecItemUpdate(query as CFDictionary, attributes as CFDictionary) },
-            add: { SecItemAdd(addQuery as CFDictionary, nil) })
+        addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        addQuery[kSecAttrSynchronizable as String] = false
+        let status = NonInteractiveKeychain.perform {
+            Self.upsert(
+                update: { SecItemUpdate(query as CFDictionary, attributes as CFDictionary) },
+                add: { SecItemAdd(addQuery as CFDictionary, nil) })
+        }
         if status != errSecSuccess {
             // Report the system failure without including credential data or identifiers.
             AppLogger.shared.warning("Keychain password write failed (OSStatus \(status))", category: "Auth")
@@ -189,6 +209,8 @@ public final class KeychainStore: @unchecked Sendable {
             kSecAttrService as String: service,
             kSecAttrAccount as String: key
         ]
-        return SecItemDelete(query as CFDictionary)
+        return NonInteractiveKeychain.perform {
+            SecItemDelete(query as CFDictionary)
+        }
     }
 }

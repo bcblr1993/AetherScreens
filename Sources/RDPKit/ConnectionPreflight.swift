@@ -290,6 +290,7 @@ public struct RDPServerCertificateInfo: Encodable, Equatable, Sendable {
 }
 
 public typealias RDPServerCertificateHandler = @Sendable (RDPServerCertificateInfo) -> Void
+public typealias RDPServerCertificateVerificationHandler = @Sendable (RDPServerCertificateInfo) throws -> Void
 
 public enum RDPVideoCodec: String, Encodable, Equatable, Sendable {
     case h264
@@ -1082,6 +1083,7 @@ public struct RDPPreflightClient: Sendable {
         onClipboardFileContents: RDPClipboardFileContentsHandler? = nil,
         onAudioSample: RDPAudioSampleHandler? = nil,
         onCertificate: RDPServerCertificateHandler? = nil,
+        verifyCertificate: RDPServerCertificateVerificationHandler? = nil,
         onWireReceive: RDPWireReceiveHandler? = nil,
         onTransportRTT: RDPTransportRTTHandler? = nil,
         onDiagnostic: RDPDiagnosticHandler? = nil,
@@ -1102,6 +1104,7 @@ public struct RDPPreflightClient: Sendable {
                 onClipboardFileContents: onClipboardFileContents,
                 onAudioSample: onAudioSample,
                 onCertificate: onCertificate,
+                verifyCertificate: verifyCertificate,
                 onWireReceive: onWireReceive,
                 onTransportRTT: onTransportRTT,
                 onDiagnostic: onDiagnostic,
@@ -1126,6 +1129,7 @@ public struct RDPPreflightClient: Sendable {
         onClipboardFileContents: RDPClipboardFileContentsHandler? = nil,
         onAudioSample: RDPAudioSampleHandler? = nil,
         onCertificate: RDPServerCertificateHandler? = nil,
+        verifyCertificate: RDPServerCertificateVerificationHandler? = nil,
         onWireReceive: RDPWireReceiveHandler? = nil,
         onTransportRTT: RDPTransportRTTHandler? = nil,
         onDiagnostic: RDPDiagnosticHandler? = nil,
@@ -1138,6 +1142,9 @@ public struct RDPPreflightClient: Sendable {
             routingToken: configuration.redirectionRoutingToken,
             negotiationRequest: negotiationRequest(for: configuration)
         )
+        guard request.canEncodeTPKT() else {
+            throw RDPPreflightError.protocolViolation("RDP redirection routing token exceeds X.224 maximum length")
+        }
         let packet = request.encodedTPKT()
         let connection = try connectAndNegotiate(
             host: configuration.effectiveTransportHost,
@@ -1238,6 +1245,7 @@ public struct RDPPreflightClient: Sendable {
                     onClipboardFileContents: onClipboardFileContents,
                     onAudioSample: onAudioSample,
                     onCertificate: onCertificate,
+                    verifyCertificate: verifyCertificate,
                     onWireReceive: onWireReceive,
                     onTransportRTT: configuration.usesLoopbackTransport ? nil : onTransportRTT,
                     onDiagnostic: onDiagnostic,
@@ -1255,6 +1263,12 @@ public struct RDPPreflightClient: Sendable {
                 {
                     var redirectedConfiguration = configuration
                     if let targetHost = serverRedirection.targetHost, targetHost != configuration.host {
+                        // Never escape a configured SSH loopback tunnel to connect directly to a server-supplied host.
+                        if configuration.usesLoopbackTransport {
+                            throw RDPPreflightError.protocolViolation(
+                                "Refusing RDP server redirection to \(targetHost) outside the configured SSH tunnel."
+                            )
+                        }
                         redirectedConfiguration.transportHost = nil
                         redirectedConfiguration.transportPort = nil
                     }
@@ -1283,6 +1297,7 @@ public struct RDPPreflightClient: Sendable {
                         onClipboardFileContents: onClipboardFileContents,
                         onAudioSample: onAudioSample,
                         onCertificate: onCertificate,
+                        verifyCertificate: verifyCertificate,
                         onWireReceive: onWireReceive,
                         onTransportRTT: onTransportRTT,
                         onDiagnostic: onDiagnostic,
@@ -2046,7 +2061,24 @@ private func throwIfCancelled(
     }
 }
 
-private func openSocket(host: String, port: UInt16, timeoutSeconds: Int) throws -> Int32 {
+private func normalizedSocketHost(_ host: String) -> String {
+    let trimmed = host.trimmingCharacters(in: .whitespacesAndNewlines)
+    if trimmed.hasPrefix("["), trimmed.hasSuffix("]"), trimmed.count >= 2 {
+        return String(trimmed.dropFirst().dropLast())
+    }
+    return trimmed
+}
+
+private func openSocket(
+    host: String,
+    port: UInt16,
+    timeoutSeconds: Int,
+    cancellation: RDPConnectionCancellation? = nil
+) throws -> Int32 {
+    if cancellation?.isCancelled == true {
+        throw RDPPreflightError.cancelled
+    }
+    let resolvedHost = normalizedSocketHost(host)
     var hints = addrinfo(
         ai_flags: 0,
         ai_family: AF_UNSPEC,
@@ -2058,7 +2090,7 @@ private func openSocket(host: String, port: UInt16, timeoutSeconds: Int) throws 
         ai_next: nil
     )
     var result: UnsafeMutablePointer<addrinfo>?
-    let lookup = getaddrinfo(host, String(port), &hints, &result)
+    let lookup = getaddrinfo(resolvedHost, String(port), &hints, &result)
     guard lookup == 0, let result else {
         throw RDPPreflightError.addressResolution(String(cString: gai_strerror(lookup)))
     }
@@ -2066,8 +2098,12 @@ private func openSocket(host: String, port: UInt16, timeoutSeconds: Int) throws 
 
     var current: UnsafeMutablePointer<addrinfo>? = result
     var lastError = "no addresses"
+    let deadline = DispatchTime.now().uptimeNanoseconds + UInt64(max(1, timeoutSeconds)) * 1_000_000_000
 
     while let address = current {
+        if cancellation?.isCancelled == true {
+            throw RDPPreflightError.cancelled
+        }
         let fd = socket(address.pointee.ai_family, address.pointee.ai_socktype, address.pointee.ai_protocol)
         if fd < 0 {
             lastError = String(cString: strerror(errno))
@@ -2077,10 +2113,53 @@ private func openSocket(host: String, port: UInt16, timeoutSeconds: Int) throws 
 
         do {
             try configureTimeout(fd: fd, timeoutSeconds: timeoutSeconds)
-            guard Darwin.connect(fd, address.pointee.ai_addr, address.pointee.ai_addrlen) == 0 else {
+            let existingFlags = fcntl(fd, F_GETFL, 0)
+            guard existingFlags >= 0, fcntl(fd, F_SETFL, existingFlags | O_NONBLOCK) == 0 else {
                 throw RDPPreflightError.connect(String(cString: strerror(errno)))
             }
+            let connectResult = Darwin.connect(fd, address.pointee.ai_addr, address.pointee.ai_addrlen)
+            if connectResult != 0 {
+                guard errno == EINPROGRESS else {
+                    throw RDPPreflightError.connect(String(cString: strerror(errno)))
+                }
+                while true {
+                    if cancellation?.isCancelled == true {
+                        throw RDPPreflightError.cancelled
+                    }
+                    let now = DispatchTime.now().uptimeNanoseconds
+                    guard now < deadline else {
+                        throw RDPPreflightError.connect("Connection timed out after \(timeoutSeconds) seconds")
+                    }
+                    let remainingMs = Int32(min(200, max(1, (deadline - now) / 1_000_000)))
+                    var pfd = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
+                    let pollResult = Darwin.poll(&pfd, 1, remainingMs)
+                    if pollResult == 0 {
+                        continue
+                    }
+                    if pollResult < 0 {
+                        if errno == EINTR { continue }
+                        throw RDPPreflightError.connect(String(cString: strerror(errno)))
+                    }
+                    var socketError: Int32 = 0
+                    var errorLength = socklen_t(MemoryLayout<Int32>.size)
+                    guard getsockopt(fd, SOL_SOCKET, SO_ERROR, &socketError, &errorLength) == 0 else {
+                        throw RDPPreflightError.connect(String(cString: strerror(errno)))
+                    }
+                    if socketError != 0 {
+                        throw RDPPreflightError.connect(String(cString: strerror(socketError)))
+                    }
+                    break
+                }
+            }
+            _ = fcntl(fd, F_SETFL, existingFlags)
+            var keepAlive: Int32 = 1
+            _ = setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &keepAlive, socklen_t(MemoryLayout<Int32>.size))
             return fd
+        } catch let error as RDPPreflightError {
+            close(fd)
+            if case .cancelled = error { throw error }
+            lastError = String(describing: error)
+            current = address.pointee.ai_next
         } catch {
             lastError = String(describing: error)
             close(fd)
@@ -2101,7 +2180,7 @@ private func connectAndNegotiate(
     wireTranscript: RDPWireTranscript?,
     cancellation: RDPConnectionCancellation?
 ) throws -> NegotiatedConnection {
-    let fd = try openSocket(host: host, port: port, timeoutSeconds: timeoutSeconds)
+    let fd = try openSocket(host: host, port: port, timeoutSeconds: timeoutSeconds, cancellation: cancellation)
     let cancellationRegistration = cancellation?.register {
         _ = Darwin.shutdown(fd, SHUT_RDWR)
     }
@@ -2677,6 +2756,10 @@ private final class TLSASN1StreamHandler: ChannelInboundHandler, RemovableChanne
         for index in 0 ..< lengthByteCount {
             payloadLength = (payloadLength << 8) | Int(receivedByte(at: 2 + index))
         }
+        let maximumASN1MessageLength = 16 * 1024 * 1024
+        guard payloadLength <= maximumASN1MessageLength else {
+            throw RDPPreflightError.receive("CredSSP ASN.1 message exceeds maximum allowed size")
+        }
         return 2 + lengthByteCount + payloadLength
     }
 
@@ -2741,6 +2824,7 @@ private func performTLSHandshake(
     onClipboardFileContents: RDPClipboardFileContentsHandler?,
     onAudioSample: RDPAudioSampleHandler?,
     onCertificate: RDPServerCertificateHandler?,
+    verifyCertificate: RDPServerCertificateVerificationHandler?,
     onWireReceive: RDPWireReceiveHandler?,
     onTransportRTT: RDPTransportRTTHandler?,
     onDiagnostic: RDPDiagnosticHandler?,
@@ -2783,8 +2867,10 @@ private func performTLSHandshake(
     tlsConfiguration.certificateVerification = .none
     // Windows RDP can issue RSA certificates without digitalSignature,
     // which BoringSSL rejects on the TLS 1.3 certificate path.
+    // Enforce TLS 1.2 minimum and prefer ECDHE forward-secrecy suites while keeping RSA-GCM fallback.
+    tlsConfiguration.minimumTLSVersion = .tlsv12
     tlsConfiguration.maximumTLSVersion = .tlsv12
-    tlsConfiguration.cipherSuites = "AES256-GCM-SHA384:AES128-GCM-SHA256:AES256-SHA:AES128-SHA"
+    tlsConfiguration.cipherSuites = "ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305:AES256-GCM-SHA384:AES128-GCM-SHA256"
 
     let tlsContext = try NIOSSLContext(configuration: tlsConfiguration)
     let handshakePromise = channel.eventLoop.makePromise(of: Void.self)
@@ -2825,6 +2911,7 @@ private func performTLSHandshake(
         hideCertificateWarnings: hideCertificateWarnings
     )
     onCertificate?(trustResult)
+    try verifyCertificate?(trustResult)
     if credSSPRequired {
         guard let credentials else {
             throw RDPCredSSPError.missingCredentials
@@ -5126,6 +5213,9 @@ private func decompressedDynamicVirtualChannelPayload(
     if let existing = decompressors[pdu.channelID] {
         decompressor = existing
     } else {
+        guard decompressors.count < 64 else {
+            throw RDPDecodeError.invalidDynamicVirtualChannelPDU
+        }
         decompressor = RDPZGFXDecompressor.rdp8Lite()
         decompressors[pdu.channelID] = decompressor
     }
@@ -6804,14 +6894,16 @@ private func tlsVersionName(_ value: TLSVersion?) -> String {
 }
 
 private func sniHostname(for host: String) -> String? {
+    let unbracketed = normalizedSocketHost(host)
+    let withoutScope = unbracketed.split(separator: "%", maxSplits: 1).first.map(String.init) ?? unbracketed
     var ipv4 = in_addr()
     var ipv6 = in6_addr()
-    let isIPAddress = host.withCString { pointer in
+    let isIPAddress = withoutScope.withCString { pointer in
         inet_pton(AF_INET, pointer, &ipv4) == 1 || inet_pton(AF_INET6, pointer, &ipv6) == 1
     }
 
-    guard !isIPAddress else {
+    guard !isIPAddress, !unbracketed.isEmpty else {
         return nil
     }
-    return host
+    return unbracketed
 }

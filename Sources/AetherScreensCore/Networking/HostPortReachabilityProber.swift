@@ -128,30 +128,76 @@ public struct HostPortReachabilityProber: Sendable {
         guard let nwPort = NWEndpoint.Port(rawValue: port) else {
             return ProbeResult(isReachable: false, latencyMs: nil)
         }
-        let start = ContinuousClock.now
-        return await withCheckedContinuation { continuation in
-            let queue = Self.probeQueue
-            let connection = NWConnection(host: NWEndpoint.Host(host), port: nwPort, using: .tcp)
-            let stateBox = ProbeOnceBox(connection: connection, continuation: continuation, start: start)
-
-            let timeoutItem = DispatchWorkItem {
-                stateBox.finish(isReachable: false)
-            }
-            stateBox.setTimeout(timeoutItem)
-
-            connection.stateUpdateHandler = { state in
-                switch state {
-                case .ready:
-                    stateBox.finish(isReachable: true)
-                case .failed, .cancelled:
-                    stateBox.finish(isReachable: false)
-                default:
-                    break
-                }
-            }
-            connection.start(queue: queue)
-            queue.asyncAfter(deadline: .now() + timeoutSeconds, execute: timeoutItem)
+        let trimmed = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedHost: String
+        if trimmed.hasPrefix("["), trimmed.hasSuffix("]"), trimmed.count >= 2 {
+            normalizedHost = String(trimmed.dropFirst().dropLast())
+        } else {
+            normalizedHost = trimmed
         }
+        let start = ContinuousClock.now
+        let boxHolder = ProbeBoxHolder()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                let queue = Self.probeQueue
+                let connection = NWConnection(host: NWEndpoint.Host(normalizedHost), port: nwPort, using: .tcp)
+                let stateBox = ProbeOnceBox(connection: connection, continuation: continuation, start: start)
+                boxHolder.set(stateBox)
+                if Task.isCancelled {
+                    stateBox.finish(isReachable: false)
+                    return
+                }
+
+                let timeoutItem = DispatchWorkItem {
+                    stateBox.finish(isReachable: false)
+                }
+                stateBox.setTimeout(timeoutItem)
+
+                connection.stateUpdateHandler = { state in
+                    switch state {
+                    case .ready:
+                        stateBox.finish(isReachable: true)
+                    case .waiting(let error):
+                        if case .posix(let code) = error,
+                           code == .ECONNREFUSED || code == .EHOSTUNREACH || code == .ENETUNREACH {
+                            stateBox.finish(isReachable: false)
+                        }
+                    case .failed, .cancelled:
+                        stateBox.finish(isReachable: false)
+                    default:
+                        break
+                    }
+                }
+                connection.start(queue: queue)
+                queue.asyncAfter(deadline: .now() + timeoutSeconds, execute: timeoutItem)
+            }
+        } onCancel: {
+            boxHolder.cancel()
+        }
+    }
+}
+
+private final class ProbeBoxHolder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var box: ProbeOnceBox?
+    private var cancelled = false
+
+    func set(_ box: ProbeOnceBox) {
+        lock.lock()
+        let alreadyCancelled = cancelled
+        self.box = box
+        lock.unlock()
+        if alreadyCancelled {
+            box.finish(isReachable: false)
+        }
+    }
+
+    func cancel() {
+        lock.lock()
+        cancelled = true
+        let current = box
+        lock.unlock()
+        current?.finish(isReachable: false)
     }
 }
 

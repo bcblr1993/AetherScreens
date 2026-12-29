@@ -229,19 +229,27 @@ private final class RDPAVC444FrameDecoder {
         var bottom: UInt16
     }
 
+    private static let maximumMainBufferCount = 8
+
     private let h264Decoder = RDPH264FrameSequenceDecoder(
+        outputPixelFormat: kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+    )
+    private let auxiliaryH264Decoder = RDPH264FrameSequenceDecoder(
         outputPixelFormat: kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
     )
     private let frameStore = RDPAVC444FrameStore()
     private var metalDecoder: RDPAVC444MetalDecoder?
     private var didAttemptMetalDecoderCreation = false
     private var mainImageBuffers: [MainFrameKey: CVImageBuffer] = [:]
+    private var mainImageBufferOrder: [MainFrameKey] = []
 
     func reset() {
         h264Decoder.reset()
+        auxiliaryH264Decoder.reset()
         frameStore.reset()
         metalDecoder?.reset()
         mainImageBuffers.removeAll()
+        mainImageBufferOrder.removeAll()
     }
 
     func decodeDetailed(_ frame: RDPGraphicsFrameSnapshot) throws -> RDPVideoToolboxDecodeResult {
@@ -249,13 +257,14 @@ private final class RDPAVC444FrameDecoder {
             throw RDPAVC444DecodeError.missingLumaSubframe
         }
 
-        let firstResult = try h264Decoder.decodeDetailed(frame.encodedVideoData)
+        let firstDecoder = (layout == .chroma420Only) ? auxiliaryH264Decoder : h264Decoder
+        let firstResult = try firstDecoder.decodeDetailed(frame.encodedVideoData)
         var samplePreparationMilliseconds = firstResult.samplePreparationMilliseconds
         var videoToolboxMilliseconds = firstResult.videoToolboxMilliseconds
         var usesHardwareAcceleration = firstResult.usesHardwareAcceleration
         var secondResult: RDPVideoToolboxDecodeResult?
         if let auxiliaryEncodedVideoData = frame.auxiliaryEncodedVideoData {
-            let decoded = try h264Decoder.decodeDetailed(auxiliaryEncodedVideoData)
+            let decoded = try auxiliaryH264Decoder.decodeDetailed(auxiliaryEncodedVideoData)
             secondResult = decoded
             samplePreparationMilliseconds += decoded.samplePreparationMilliseconds
             videoToolboxMilliseconds += decoded.videoToolboxMilliseconds
@@ -279,6 +288,13 @@ private final class RDPAVC444FrameDecoder {
             bottom: frame.destinationRect.bottom
         )
         if layout != .chroma420Only {
+            if mainImageBuffers[mainFrameKey] == nil {
+                while mainImageBuffers.count >= Self.maximumMainBufferCount, !mainImageBufferOrder.isEmpty {
+                    let oldest = mainImageBufferOrder.removeFirst()
+                    mainImageBuffers.removeValue(forKey: oldest)
+                }
+                mainImageBufferOrder.append(mainFrameKey)
+            }
             mainImageBuffers[mainFrameKey] = firstResult.imageBuffer
         }
         if layout == .yuv420Only {
@@ -759,6 +775,7 @@ public final class RDPH264FrameSequenceDecoder {
         }
 
         if let session {
+            VTDecompressionSessionWaitForAsynchronousFrames(session)
             VTDecompressionSessionInvalidate(session)
             self.session = nil
             usesHardwareAcceleration = nil
@@ -1037,6 +1054,7 @@ public final class RDPHEVCFrameSequenceDecoder {
         }
 
         if let session {
+            VTDecompressionSessionWaitForAsynchronousFrames(session)
             VTDecompressionSessionInvalidate(session)
             self.session = nil
             usesHardwareAcceleration = nil

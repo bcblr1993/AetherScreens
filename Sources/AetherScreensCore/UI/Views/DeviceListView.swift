@@ -120,6 +120,7 @@ public struct DeviceListView: View {
     @State private var showingAddSheet = false
     @State private var showingQuickConnectSheet = false
     @State private var showingQuickSwitcher = false
+    @State private var pendingQuickConnectFromSwitcher = false
     @State private var quickConnectDraftHost = ""
     @State private var quickConnectDraftPort = ""
     @State private var quickConnectDraftProtocol: RemoteDevice.RemoteProtocol? = nil
@@ -209,7 +210,14 @@ public struct DeviceListView: View {
                 BulkTagSheet(viewModel: viewModel)
                     .aetherThemeRoot(controller: themeController)
             }
-            .sheet(isPresented: $showingQuickSwitcher) {
+            .sheet(isPresented: $showingQuickSwitcher, onDismiss: {
+                if pendingQuickConnectFromSwitcher {
+                    pendingQuickConnectFromSwitcher = false
+                    showingQuickConnectSheet = true
+                } else {
+                    openPendingConnectionLink()
+                }
+            }) {
                 QuickSwitcherView(
                     viewModel: viewModel,
                     onFocusSession: { id in SessionWindowManager.shared.focus(id) },
@@ -219,7 +227,7 @@ public struct DeviceListView: View {
                         quickConnectDraftHost = host
                         quickConnectDraftPort = port
                         quickConnectDraftProtocol = proto
-                        showingQuickConnectSheet = true
+                        pendingQuickConnectFromSwitcher = true
                     }
                 )
                 .aetherThemeRoot(controller: themeController)
@@ -275,7 +283,14 @@ public struct DeviceListView: View {
                         BulkTagSheet(viewModel: viewModel)
                             .aetherThemeRoot(controller: themeController)
                     }
-                    .sheet(isPresented: $showingQuickSwitcher) {
+                    .sheet(isPresented: $showingQuickSwitcher, onDismiss: {
+                        if pendingQuickConnectFromSwitcher {
+                            pendingQuickConnectFromSwitcher = false
+                            showingQuickConnectSheet = true
+                        } else {
+                            openPendingConnectionLink()
+                        }
+                    }) {
                         QuickSwitcherView(
                             viewModel: viewModel,
                             onFocusSession: { id in
@@ -287,7 +302,7 @@ public struct DeviceListView: View {
                                 quickConnectDraftHost = host
                                 quickConnectDraftPort = port
                                 quickConnectDraftProtocol = proto
-                                showingQuickConnectSheet = true
+                                pendingQuickConnectFromSwitcher = true
                             }
                         )
                         .aetherThemeRoot(controller: themeController)
@@ -309,37 +324,42 @@ public struct DeviceListView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: .aetherNewComputer)) { _ in
             guard !appLockService.blocksAccess else { return }
-            showingAddSheet = true
+            handleLibraryCommand(.aetherNewComputer)
         }
         .onReceive(NotificationCenter.default.publisher(for: .aetherQuickSwitcher)) { _ in
             guard !appLockService.blocksAccess else { return }
-            showingQuickSwitcher = true
+            handleLibraryCommand(.aetherQuickSwitcher)
         }
         .onReceive(NotificationCenter.default.publisher(for: .aetherQuickConnect)) { _ in
             guard !appLockService.blocksAccess else { return }
-            quickConnectDraftHost = ""
-            quickConnectDraftPort = ""
-            quickConnectDraftProtocol = nil
-            showingQuickConnectSheet = true
+            handleLibraryCommand(.aetherQuickConnect)
         }
         .onReceive(NotificationCenter.default.publisher(for: .aetherOpenSettings)) { _ in
             guard !appLockService.blocksAccess else { return }
-            initialSettingsTab = .appearance
-            showingSettingsSheet = true
+            handleLibraryCommand(.aetherOpenSettings)
         }
         .onReceive(NotificationCenter.default.publisher(for: .aetherSetGridView)) { _ in
+            guard !appLockService.blocksAccess else { return }
             layoutModeRaw = "grid"
         }
         .onReceive(NotificationCenter.default.publisher(for: .aetherSetListView)) { _ in
+            guard !appLockService.blocksAccess else { return }
             layoutModeRaw = "list"
         }
         .onReceive(NotificationCenter.default.publisher(for: .aetherCheckReachability)) { _ in
+            guard !appLockService.blocksAccess else { return }
             Task { await viewModel.probeSavedDevicesReachability() }
         }
         .onReceive(NotificationCenter.default.publisher(for: .aetherSyncTailscale)) { _ in
+            guard !appLockService.blocksAccess else { return }
             Task { await viewModel.syncTailscale() }
         }
         .onAppear {
+            LibraryCommandCenter.shared.setLibraryViewMounted(true)
+            if let pending = LibraryCommandCenter.shared.consumePendingCommand(),
+               !appLockService.blocksAccess {
+                handleLibraryCommand(pending)
+            }
             if viewModel.syncService.isEnabled {
                 Task { await viewModel.syncService.synchronize() }
             }
@@ -351,8 +371,15 @@ public struct DeviceListView: View {
                 Task { await viewModel.probeSavedDevicesReachability() }
             }
         }
+        .onDisappear {
+            LibraryCommandCenter.shared.setLibraryViewMounted(false)
+        }
         .onChange(of: appLockService.blocksAccess) { _, locked in
-            if !locked { openPendingConnectionLink() }
+            if locked {
+                dismissAllLibrarySheets()
+            } else {
+                openPendingConnectionLink()
+            }
         }
         .overlay {
             if appLockService.isLockEnabled && appLockService.isLocked {
@@ -1354,10 +1381,54 @@ public struct DeviceListView: View {
         }
     }
 
+    private func dismissAllLibrarySheets() {
+        editingDevice = nil
+        showingLogs = false
+        showingAddSheet = false
+        showingQuickConnectSheet = false
+        showingSettingsSheet = false
+        showingConnectionHistory = false
+        showingBulkTagSheet = false
+        showingQuickSwitcher = false
+        pendingQuickConnectFromSwitcher = false
+    }
+
+    private func handleLibraryCommand(_ command: Notification.Name) {
+        switch command {
+        case .aetherNewComputer:
+            dismissAllLibrarySheets()
+            showingAddSheet = true
+        case .aetherQuickSwitcher:
+            dismissAllLibrarySheets()
+            showingQuickSwitcher = true
+        case .aetherQuickConnect:
+            dismissAllLibrarySheets()
+            quickConnectDraftHost = ""
+            quickConnectDraftPort = ""
+            quickConnectDraftProtocol = nil
+            showingQuickConnectSheet = true
+        case .aetherOpenSettings:
+            dismissAllLibrarySheets()
+            initialSettingsTab = .appearance
+            showingSettingsSheet = true
+        case .aetherSetGridView:
+            layoutModeRaw = "grid"
+        case .aetherSetListView:
+            layoutModeRaw = "list"
+        case .aetherCheckReachability:
+            Task { await viewModel.probeSavedDevicesReachability() }
+        case .aetherSyncTailscale:
+            Task { await viewModel.syncTailscale() }
+        default:
+            break
+        }
+    }
+
     private func openPendingConnectionLink() {
         guard !appLockService.blocksAccess else { return }
         guard !showingAddSheet, !showingQuickConnectSheet, !showingSettingsSheet,
-              !showingLogs, editingDevice == nil, pendingQuickSession == nil,
+              !showingLogs, !showingConnectionHistory, !showingBulkTagSheet,
+              !showingQuickSwitcher, editingDevice == nil, pendingQuickSession == nil,
               !pendingConnectionLinks.isEmpty else { return }
         #if !os(macOS)
         guard activeSessionVM == nil else { return }
@@ -1611,6 +1682,8 @@ public struct TailscaleSettingsSheet: View {
     @ObservedObject private var languageSettings = AppLanguageSettings.shared
     @ObservedObject private var appLockService = AppLockService.shared
     @ObservedObject private var sessionPrefs = AppSessionPreferences.shared
+    @AppStorage(SessionViewModel.autoClipboardSyncKey) private var autoClipboardSync = true
+    @AppStorage(SessionViewModel.autoRemoteFileSyncKey) private var autoRemoteFileSync = false
     @ObservedObject public var viewModel: DeviceListViewModel
     @Environment(\.dismiss) private var dismiss
 
@@ -1797,9 +1870,9 @@ public struct TailscaleSettingsSheet: View {
                 }
             }
             .accessibilityIdentifier("prefs-default-scaling")
+            #if os(macOS)
             Toggle(AppLocalization.string("Show Performance HUD"), isOn: $sessionPrefs.showPerformanceHUD)
                 .accessibilityIdentifier("prefs-show-hud")
-            #if os(macOS)
             Toggle(
                 AppLocalization.string("Show Session Toolbar"),
                 isOn: Binding(
@@ -1868,8 +1941,13 @@ public struct TailscaleSettingsSheet: View {
             Toggle(
                 AppLocalization.string("Auto Text Clipboard Sync"),
                 isOn: Binding(
-                    get: { UserDefaults.standard.object(forKey: SessionViewModel.autoClipboardSyncKey) as? Bool ?? true },
-                    set: { UserDefaults.standard.set($0, forKey: SessionViewModel.autoClipboardSyncKey) }
+                    get: { autoClipboardSync },
+                    set: { newValue in
+                        autoClipboardSync = newValue
+                        for entry in SessionRegistry.shared.sessions {
+                            entry.viewModel.isAutoClipboardSyncEnabled = newValue
+                        }
+                    }
                 )
             )
             .accessibilityIdentifier("auto-clipboard-sync-toggle")
@@ -1877,8 +1955,13 @@ public struct TailscaleSettingsSheet: View {
             Toggle(
                 AppLocalization.string("Auto-Download Copied Remote Files"),
                 isOn: Binding(
-                    get: { UserDefaults.standard.object(forKey: SessionViewModel.autoRemoteFileSyncKey) as? Bool ?? false },
-                    set: { UserDefaults.standard.set($0, forKey: SessionViewModel.autoRemoteFileSyncKey) }
+                    get: { autoRemoteFileSync },
+                    set: { newValue in
+                        autoRemoteFileSync = newValue
+                        for entry in SessionRegistry.shared.sessions {
+                            entry.viewModel.isAutoRemoteFileSyncEnabled = newValue
+                        }
+                    }
                 )
             )
             .accessibilityIdentifier("auto-remote-file-sync-toggle")

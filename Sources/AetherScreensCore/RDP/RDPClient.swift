@@ -24,14 +24,24 @@ public final class RDPClient: @unchecked Sendable {
     public var isNativeDisplaySession: Bool { false }
     public var fileCopyTransportGeneration: UUID? { nil }
 
-    public private(set) var state: State = .disconnected {
-        didSet {
-            onStateChanged?(state)
+    private var _state: State = .disconnected
+    public var state: State {
+        get {
+            inputLock.lock()
+            defer { inputLock.unlock() }
+            return _state
         }
     }
 
+    private func setState(_ newState: State) {
+        inputLock.lock()
+        _state = newState
+        inputLock.unlock()
+        onStateChanged?(newState)
+    }
+
     public func simulateStateForTesting(_ newState: State) {
-        state = newState
+        setState(newState)
     }
 
     public func simulateAudioSampleForTesting(_ sample: RDPAudioSample) {
@@ -46,7 +56,7 @@ public final class RDPClient: @unchecked Sendable {
     public func simulateRemoteFileGroupDescriptorForTesting(_ descriptors: [RDPClipboardFileDescriptorW]) {
         inputLock.lock()
         latestRemoteFileDescriptors = descriptors
-        let shouldAutoDownload = autoDownloadRemoteFiles
+        let shouldAutoDownload = _autoDownloadRemoteFiles
         inputLock.unlock()
         onRemoteClipboardFilesAvailable?(descriptors)
         if shouldAutoDownload {
@@ -63,9 +73,21 @@ public final class RDPClient: @unchecked Sendable {
     public var onClipboardFilesDownloadFailed: (@Sendable () -> Void)?
     public var onRemoteClipboardFilesAvailable: (@Sendable ([RDPClipboardFileDescriptorW]) -> Void)?
     public var onRemoteFilesAdvertised: (@Sendable ([RDPClipboardFileDescriptorW]) -> Void)?
+    private var _autoDownloadRemoteFiles: Bool = true
     /// Controls whether incoming remote Windows `FileGroupDescriptorW` copies automatically download file bytes to the local disk.
     /// `SessionViewModel` sets this to `false` by default so remote-only `Ctrl+C` file copies stay strictly inside Windows unless pulled or enabled.
-    public var autoDownloadRemoteFiles: Bool = true
+    public var autoDownloadRemoteFiles: Bool {
+        get {
+            inputLock.lock()
+            defer { inputLock.unlock() }
+            return _autoDownloadRemoteFiles
+        }
+        set {
+            inputLock.lock()
+            _autoDownloadRemoteFiles = newValue
+            inputLock.unlock()
+        }
+    }
     public var onFileUploadProgress: (@Sendable (String, UInt64, UInt64) -> Void)?
     public var onFileDownloadProgress: (@Sendable (String, UInt64, UInt64) -> Void)?
     public var onCursorReceived: (@Sendable (RFBRemoteCursor?) -> Void)?
@@ -85,8 +107,8 @@ public final class RDPClient: @unchecked Sendable {
 
     private var loopbackForwardingPort: UInt16?
     private var pendingTransportRTTMs: Double?
-    private var connectionTask: Task<Void, Never>?
     private var connectionGeneration: UInt64 = 0
+    private let initialDesktopSize: (width: Int, height: Int)
     private var activeCancellation: RDPConnectionCancellation?
     private var inputSession: RDPInputSession?
     private var clipboardSession: RDPClipboardSession?
@@ -102,10 +124,10 @@ public final class RDPClient: @unchecked Sendable {
     public private(set) var lastPublishedFiles: [RDPClipboardLocalFile] = []
     private var lastButtons: RFBConstants.ButtonMask = []
     private var keyTranslator = RDPKeyTranslator()
-    private let inputLock = NSLock()
+    private let inputLock = NSRecursiveLock()
     private var inputEnabled = true
     private var pointerInputEnabled = true
-    private lazy var imageContext = CIContext(options: [.useSoftwareRenderer: false])
+    private let imageContext = CIContext(options: [.useSoftwareRenderer: false])
 
     public init(
         host: String,
@@ -128,7 +150,10 @@ public final class RDPClient: @unchecked Sendable {
         self.sharedDirectoryPath = (trimmedShare?.isEmpty == false) ? trimmedShare : nil
         self.sharedDirectoryReadOnly = sharedDirectoryReadOnly
         self.requiresLoopbackForwarding = requiresLoopbackForwarding
-        self.framebuffer = Framebuffer(width: width, height: height)
+        let safeWidth = max(200, min(8192, width))
+        let safeHeight = max(200, min(8192, height))
+        self.initialDesktopSize = (safeWidth, safeHeight)
+        self.framebuffer = Framebuffer(width: safeWidth, height: safeHeight)
     }
 
     /// Route a disconnected client's next socket through a local forwarding
@@ -138,7 +163,7 @@ public final class RDPClient: @unchecked Sendable {
         guard port != 0 else { return false }
         inputLock.lock()
         defer { inputLock.unlock() }
-        switch state {
+        switch _state {
         case .disconnected, .failed:
             loopbackForwardingPort = port
             return true
@@ -174,7 +199,7 @@ public final class RDPClient: @unchecked Sendable {
         inputLock.unlock()
 
         guard !requiresLoopbackForwarding || forwardedPort != nil else {
-            state = .failed("SSH forwarding is not ready")
+            setState(.failed("SSH forwarding is not ready"))
             return
         }
 
@@ -182,7 +207,7 @@ public final class RDPClient: @unchecked Sendable {
         let pass = password ?? ""
 
         guard !user.isEmpty else {
-            state = .failed("Windows RDP requires a valid username and account credential.")
+            setState(.failed("Windows RDP requires a valid username and account credential."))
             return
         }
 
@@ -196,7 +221,7 @@ public final class RDPClient: @unchecked Sendable {
             }
         }
 
-        state = .connecting
+        setState(.connecting)
         AppLogger.shared.info(
             forwardedPort == nil
                 ? "Initiating RDP connection to \(host):\(port) as \(user)"
@@ -216,9 +241,14 @@ public final class RDPClient: @unchecked Sendable {
         inputLock.unlock()
         let isAudioEnabled = self.audioEnabled
         let isShareReadOnly = self.sharedDirectoryReadOnly
+        let fallbackSize = self.initialDesktopSize
 
-        connectionTask = Task.detached { [weak self, host, port, forwardedPort, user, pass, isAudioEnabled, resolvedShareURL, isShareReadOnly, generation] in
-            guard let self else { return }
+        let sessionQueue = DispatchQueue(
+            label: "com.aethernative.aetherscreens.rdp.session.\(generation)",
+            qos: .userInitiated
+        )
+        sessionQueue.async { [weak self, host, port, forwardedPort, user, pass, isAudioEnabled, resolvedShareURL, isShareReadOnly, fallbackSize, generation] in
+            guard let self, self.isCurrentGeneration(generation) else { return }
 
             let credentials: RDPCredentials?
             do {
@@ -232,15 +262,19 @@ public final class RDPClient: @unchecked Sendable {
                 return
             }
 
-            let initialWidth = UInt16(self.framebuffer.width)
-            let initialHeight = UInt16(self.framebuffer.height)
+            let fbW = self.framebuffer.width
+            let fbH = self.framebuffer.height
+            let requestedW = (fbW >= 200 && fbW <= Int(UInt16.max)) ? fbW : fallbackSize.width
+            let requestedH = (fbH >= 200 && fbH <= Int(UInt16.max)) ? fbH : fallbackSize.height
+            let initialWidth = UInt16(max(200, min(8192, requestedW)))
+            let initialHeight = UInt16(max(200, min(8192, requestedH)))
 
             let configuration = RDPConnectionConfiguration(
                 host: host,
                 port: port,
                 credentials: credentials,
                 timeoutSeconds: 15,
-                hideCertificateWarnings: true,
+                hideCertificateWarnings: false,
                 graphicsFrameCaptureLimit: nil,
                 desktopWidth: initialWidth,
                 desktopHeight: initialHeight,
@@ -257,7 +291,7 @@ public final class RDPClient: @unchecked Sendable {
             let decodeQueue = RDPLatestFrameDecodeQueue(
                 shouldCancel: { cancellation.isCancelled },
                 onDecoded: { [weak self] presentation, _, _, _ in
-                    guard let self else { return }
+                    guard let self, self.isCurrentGeneration(generation) else { return }
                     self.processDecodedFrame(presentation)
                 },
                 onDecodeFailed: { _, err in
@@ -273,18 +307,23 @@ public final class RDPClient: @unchecked Sendable {
                     let outcome = decodeQueue.submitAndWait(
                         frame,
                         receivedAt: Date(),
-                        shouldContinue: { !cancellation.isCancelled && !Task.isCancelled }
+                        shouldContinue: { !cancellation.isCancelled }
                     )
                     if case .cancelled = outcome {
                         try outcome.requireDecoded()
                     }
                 },
                 onRemotePointer: { [weak self] update in
-                    self?.handleRemotePointerUpdate(update)
+                    guard let self, self.isCurrentGeneration(generation) else { return }
+                    self.handleRemotePointerUpdate(update)
                 },
                 onInputReady: { [weak self] session in
                     guard let self else { return }
                     self.inputLock.lock()
+                    guard self.connectionGeneration == generation else {
+                        self.inputLock.unlock()
+                        return
+                    }
                     self.inputSession = session
                     self.inputLock.unlock()
                     self.transition(to: .connected, generation: generation)
@@ -292,6 +331,10 @@ public final class RDPClient: @unchecked Sendable {
                 onDisplayControlReady: { [weak self] session in
                     guard let self else { return }
                     self.inputLock.lock()
+                    guard self.connectionGeneration == generation else {
+                        self.inputLock.unlock()
+                        return
+                    }
                     self.displayControlSession = session
                     let pending = self.pendingDisplayResolution
                     self.pendingDisplayResolution = nil
@@ -303,6 +346,10 @@ public final class RDPClient: @unchecked Sendable {
                 onClipboardReady: { [weak self] session in
                     guard let self else { return }
                     self.inputLock.lock()
+                    guard self.connectionGeneration == generation else {
+                        self.inputLock.unlock()
+                        return
+                    }
                     self.clipboardSession = session
                     let queuedFiles = self.pendingPublishedFiles
                     let queuedText = self.pendingCutText
@@ -322,7 +369,7 @@ public final class RDPClient: @unchecked Sendable {
                     }
                 },
                 onClipboardText: { [weak self] text in
-                    guard let self else { return }
+                    guard let self, self.isCurrentGeneration(generation) else { return }
                     self.inputLock.lock()
                     self.latestRemoteFileDescriptors.removeAll(keepingCapacity: false)
                     self.inputLock.unlock()
@@ -331,8 +378,12 @@ public final class RDPClient: @unchecked Sendable {
                 onClipboardFileGroupDescriptor: { [weak self] descriptor in
                     guard let self else { return }
                     self.inputLock.lock()
+                    guard self.connectionGeneration == generation else {
+                        self.inputLock.unlock()
+                        return
+                    }
                     self.latestRemoteFileDescriptors = descriptor.descriptors
-                    let shouldAutoDownload = self.autoDownloadRemoteFiles
+                    let shouldAutoDownload = self._autoDownloadRemoteFiles
                     self.inputLock.unlock()
                     self.onRemoteClipboardFilesAvailable?(descriptor.descriptors)
                     if shouldAutoDownload {
@@ -340,20 +391,52 @@ public final class RDPClient: @unchecked Sendable {
                     }
                 },
                 onClipboardFileContents: { [weak self] response in
-                    AppLogger.shared.info("CLIPRDR fileContentsResponse streamID=\(response.streamID) ok=\(response.ok) bytes=\(response.data.count)", category: "RDP")
-                    self?.fileDownloader.handleFileContentsResponse(response)
+                    guard let self, self.isCurrentGeneration(generation) else { return }
+                    self.fileDownloader.handleFileContentsResponse(response)
                 },
                 onAudioSample: { [weak self] sample in
-                    self?.onAudioSampleReceived?(sample)
+                    guard let self, self.isCurrentGeneration(generation) else { return }
+                    self.onAudioSampleReceived?(sample)
+                },
+                verifyCertificate: { info in
+                    if info.trusted { return }
+                    let assessment = try RDPServerCertificateTrustStore.shared.assess(
+                        host: host,
+                        port: port,
+                        sha256: info.sha256
+                    )
+                    switch assessment {
+                    case .trusted:
+                        return
+                    case .unknown:
+                        try RDPServerCertificateTrustStore.shared.trust(
+                            host: host,
+                            port: port,
+                            sha256: info.sha256
+                        )
+                        AppLogger.shared.info(
+                            "Pinned self-signed RDP TLS certificate for \(host):\(port) (SHA-256: \(info.sha256 ?? "unknown"))",
+                            category: "Security"
+                        )
+                    case .changed(let previous):
+                        AppLogger.shared.error(
+                            "RDP TLS certificate fingerprint changed for \(host):\(port)",
+                            category: "Security"
+                        )
+                        throw RDPPreflightError.tls(
+                            "Server certificate fingerprint changed for \(host):\(port). Expected \(previous), received \(info.sha256 ?? "unknown"). Connection blocked to protect credentials."
+                        )
+                    }
                 },
                 onWireReceive: { [weak self] sample in
-                    self?.onBytesReceived?(sample.byteCount)
+                    guard let self, self.isCurrentGeneration(generation) else { return }
+                    self.onBytesReceived?(sample.byteCount)
                 },
                 onTransportRTT: { [weak self] milliseconds in
                     guard let self else { return }
                     self.inputLock.lock()
                     let isCurrent = self.connectionGeneration == generation
-                    let shouldEmitNow = isCurrent && self.state == .connected
+                    let shouldEmitNow = isCurrent && self._state == .connected
                     if isCurrent && !shouldEmitNow {
                         self.pendingTransportRTTMs = milliseconds
                     }
@@ -423,8 +506,6 @@ public final class RDPClient: @unchecked Sendable {
         lastPublishedFiles.removeAll(keepingCapacity: false)
         latestRemoteFileDescriptors.removeAll(keepingCapacity: false)
         keyTranslator = RDPKeyTranslator()
-        connectionTask?.cancel()
-        connectionTask = nil
         inputLock.unlock()
 
         fileDownloader.cancel()
@@ -543,7 +624,7 @@ public final class RDPClient: @unchecked Sendable {
     private func transition(to newState: State, generation: UInt64) {
         let applyState: () -> Void = { [weak self] in
             guard let self, self.isCurrentGeneration(generation) else { return }
-            self.state = newState
+            self.setState(newState)
             if newState == .connected {
                 self.inputLock.lock()
                 let pendingRTT = self.pendingTransportRTTMs
@@ -854,7 +935,7 @@ public final class RDPClient: @unchecked Sendable {
             clipboard.publishLocalUnicodeText(normalized)
             return "Copied text to remote clipboard."
         }
-        switch state {
+        switch _state {
         case .connecting, .authenticating, .connected:
             pendingCutText = normalized
             return "Queued text for remote clipboard."
@@ -887,7 +968,7 @@ public final class RDPClient: @unchecked Sendable {
             clipboard.publishLocalFiles(files)
             return true
         }
-        switch state {
+        switch _state {
         case .connecting, .authenticating, .connected:
             lastPublishedFiles = files
             pendingPublishedFiles = files

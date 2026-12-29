@@ -516,8 +516,8 @@ struct RDPClipboardFormatDataRequestPDU: Equatable, Sendable {
 }
 
 struct RDPClipboardFormatDataResponsePDU: Equatable, Sendable {
-    static let maximumDataByteCount = RDPStaticVirtualChannelPDU.maximumPayloadByteCount
-        - RDPClipboardPDU.headerByteCount
+    // Outbound responses are chunked across static virtual channel PDUs by RDPClipboardSession.send.
+    static let maximumDataByteCount = 4 * 1024 * 1024
 
     var ok: Bool
     var data: Data

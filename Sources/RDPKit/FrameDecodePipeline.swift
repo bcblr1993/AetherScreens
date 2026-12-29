@@ -827,7 +827,9 @@ final class RDPDecodedVideoSurfaceCompositor {
               let bytesPerRow = frame.decodedBitmapBytesPerRow,
               frame.mappedOutputRect == nil,
               frame.width > 0,
-              frame.height > 0
+              frame.height > 0,
+              bytesPerRow >= Int(frame.width) * 4,
+              data.count >= bytesPerRow * Int(frame.height)
         else {
             surfaces[frame.surfaceID] = nil
             return
@@ -986,23 +988,24 @@ private func scaledOutputRegionRect(
 ) -> RDPFrameRect {
     let sourceWidth = Int(sourceRect.width)
     let sourceHeight = Int(sourceRect.height)
+    guard sourceWidth > 0, sourceHeight > 0 else {
+        return targetRect
+    }
     let targetWidth = Int(targetRect.width)
     let targetHeight = Int(targetRect.height)
-    let relativeLeft = Int(rect.left) - Int(sourceRect.left)
-    let relativeTop = Int(rect.top) - Int(sourceRect.top)
-    let relativeRight = Int(rect.right) - Int(sourceRect.left)
-    let relativeBottom = Int(rect.bottom) - Int(sourceRect.top)
+    let relativeLeft = max(0, Int(rect.left) - Int(sourceRect.left))
+    let relativeTop = max(0, Int(rect.top) - Int(sourceRect.top))
+    let relativeRight = max(relativeLeft, Int(rect.right) - Int(sourceRect.left))
+    let relativeBottom = max(relativeTop, Int(rect.bottom) - Int(sourceRect.top))
+    let left = min(Int(targetRect.right), max(Int(targetRect.left), Int(targetRect.left) + relativeLeft * targetWidth / sourceWidth))
+    let top = min(Int(targetRect.bottom), max(Int(targetRect.top), Int(targetRect.top) + relativeTop * targetHeight / sourceHeight))
+    let right = min(Int(targetRect.right), max(left, Int(targetRect.left) + (relativeRight * targetWidth + sourceWidth - 1) / sourceWidth))
+    let bottom = min(Int(targetRect.bottom), max(top, Int(targetRect.top) + (relativeBottom * targetHeight + sourceHeight - 1) / sourceHeight))
     return RDPFrameRect(
-        left: UInt16(Int(targetRect.left) + relativeLeft * targetWidth / sourceWidth),
-        top: UInt16(Int(targetRect.top) + relativeTop * targetHeight / sourceHeight),
-        right: min(
-            targetRect.right,
-            UInt16(Int(targetRect.left) + (relativeRight * targetWidth + sourceWidth - 1) / sourceWidth)
-        ),
-        bottom: min(
-            targetRect.bottom,
-            UInt16(Int(targetRect.top) + (relativeBottom * targetHeight + sourceHeight - 1) / sourceHeight)
-        )
+        left: UInt16(left),
+        top: UInt16(top),
+        right: UInt16(right),
+        bottom: UInt16(bottom)
     )
 }
 
@@ -1116,6 +1119,10 @@ private func copy(
 
 public final class RDPLatestFrameDecodeQueue: @unchecked Sendable {
     private let lock = NSLock()
+    private let decodeWorkerQueue = DispatchQueue(
+        label: "com.aethernative.aetherscreens.rdp.frame-decode",
+        qos: .userInitiated
+    )
     private let decoder = RDPVideoToolboxFrameDecoder()
     private let videoCompositor = RDPDecodedVideoSurfaceCompositor()
     private var backlog: RDPFrameDecodeBacklog
@@ -1219,7 +1226,7 @@ public final class RDPLatestFrameDecodeQueue: @unchecked Sendable {
         complete(droppedFrames, with: .dropped)
 
         if shouldStartDrain {
-            Task.detached(priority: .userInitiated) { [self] in
+            decodeWorkerQueue.async { [self] in
                 drain()
             }
         }
@@ -1257,6 +1264,10 @@ public final class RDPLatestFrameDecodeQueue: @unchecked Sendable {
         latestSkippedFrameReceivedAt = nil
         lock.unlock()
         complete(droppedFrames, with: .cancelled)
+        decodeWorkerQueue.async { [decoder, videoCompositor] in
+            decoder.reset()
+            videoCompositor.reset()
+        }
     }
 
     private func drain() {

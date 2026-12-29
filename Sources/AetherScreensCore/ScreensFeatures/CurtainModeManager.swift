@@ -4,7 +4,7 @@ import Foundation
 public final class CurtainModeManager: ObservableObject, @unchecked Sendable {
     @Published public private(set) var isCurtainActive: Bool = false
     @Published public var customMessage: String?
-    private let lock = NSLock()
+    private let lock = NSRecursiveLock()
 
     public var onCurtainStateChanged: (@Sendable (Bool) -> Void)?
 

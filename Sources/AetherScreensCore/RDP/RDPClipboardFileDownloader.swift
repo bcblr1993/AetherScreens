@@ -41,6 +41,7 @@ public final class RDPClipboardFileDownloader: @unchecked Sendable {
     private var streamContinuations: [UInt32: CheckedContinuation<Data, Error>] = [:]
     private var streamTimeouts: [UInt32: DispatchWorkItem] = [:]
     private var currentStreamID: UInt32 = 1000
+    private var downloadGeneration: UInt64 = 0
     private var currentDownloadTask: Task<Void, Never>?
     private let chunkTimeout: TimeInterval
     private let temporaryRoot: URL
@@ -56,6 +57,10 @@ public final class RDPClipboardFileDownloader: @unchecked Sendable {
         self.staleDirectoryAge = staleDirectoryAge
     }
 
+    deinit {
+        cancel()
+    }
+
     public func handleFileContentsResponse(_ response: RDPClipboardFileContentsResponse) {
         guard let continuation = takeContinuation(for: response.streamID) else { return }
         if response.ok {
@@ -67,6 +72,7 @@ public final class RDPClipboardFileDownloader: @unchecked Sendable {
 
     public func cancel() {
         lock.lock()
+        downloadGeneration &+= 1
         currentDownloadTask?.cancel()
         currentDownloadTask = nil
         let pending = Array(streamContinuations.values)
@@ -91,20 +97,36 @@ public final class RDPClipboardFileDownloader: @unchecked Sendable {
         onFailed: (@Sendable () -> Void)? = nil
     ) {
         cancel()
-
+        lock.lock()
+        let generation = downloadGeneration
         let task = Task.detached { [weak self] in
             guard let self else { return }
             self.removeStaleTemporaryDirectories()
-            let urls = await self.download(descriptors: descriptors, session: session, onProgress: onProgress)
-            if Task.isCancelled || urls.isEmpty {
+            let urls = await self.download(
+                descriptors: descriptors,
+                session: session,
+                generation: generation,
+                onProgress: onProgress
+            )
+            let isCurrent = self.isCurrentGeneration(generation)
+            if Task.isCancelled || !isCurrent {
+                if isCurrent { onFailed?() }
+                return
+            }
+            if urls.isEmpty {
                 onFailed?()
                 return
             }
             onCompleted(urls)
         }
-        lock.lock()
         currentDownloadTask = task
         lock.unlock()
+    }
+
+    private func isCurrentGeneration(_ generation: UInt64) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return downloadGeneration == generation
     }
 
     /// Converts a remote Windows relative path into safe local path components.
@@ -128,6 +150,7 @@ public final class RDPClipboardFileDownloader: @unchecked Sendable {
     private func download(
         descriptors: [RDPClipboardFileDescriptorW],
         session: any RDPClipboardFileRangeRequester,
+        generation: UInt64,
         onProgress: (@Sendable (String, UInt64, UInt64) -> Void)? = nil
     ) async -> [URL] {
         guard descriptors.count <= Self.maximumFileCount else {
@@ -148,7 +171,11 @@ public final class RDPClipboardFileDownloader: @unchecked Sendable {
         let tempDir = temporaryRoot
             .appendingPathComponent(Self.temporaryDirectoryPrefix + UUID().uuidString, isDirectory: true)
         do {
-            try fileManager.createDirectory(at: tempDir, withIntermediateDirectories: true)
+            try fileManager.createDirectory(
+                at: tempDir,
+                withIntermediateDirectories: true,
+                attributes: [.posixPermissions: 0o700]
+            )
         } catch {
             AppLogger.shared.error("Failed to create clipboard download directory: \(error)", category: "RDP")
             return []
@@ -157,7 +184,7 @@ public final class RDPClipboardFileDownloader: @unchecked Sendable {
         var topLevelNames: [String] = []
         var anyFileFailed = false
         for (index, descriptor) in descriptors.enumerated() {
-            guard !Task.isCancelled else { break }
+            guard !Task.isCancelled, isCurrentGeneration(generation) else { break }
             guard let components = Self.sanitizedRelativeComponents(descriptor.fileName) else {
                 AppLogger.shared.error("Rejected unsafe clipboard file path \(descriptor.fileName)", category: "RDP")
                 continue
@@ -168,7 +195,11 @@ public final class RDPClipboardFileDownloader: @unchecked Sendable {
             }
 
             if descriptor.isDirectory {
-                try? fileManager.createDirectory(at: targetURL, withIntermediateDirectories: true)
+                try? fileManager.createDirectory(
+                    at: targetURL,
+                    withIntermediateDirectories: true,
+                    attributes: [.posixPermissions: 0o700]
+                )
                 continue
             }
             var isExistingDirectory: ObjCBool = false
@@ -176,13 +207,18 @@ public final class RDPClipboardFileDownloader: @unchecked Sendable {
                 AppLogger.shared.error("Rejected clipboard file colliding with directory \(descriptor.fileName)", category: "RDP")
                 continue
             }
-            try? fileManager.createDirectory(at: targetURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? fileManager.createDirectory(
+                at: targetURL.deletingLastPathComponent(),
+                withIntermediateDirectories: true,
+                attributes: [.posixPermissions: 0o700]
+            )
 
             let completed = await downloadFile(
                 descriptor: descriptor,
                 fileIndex: Int32(index),
                 to: targetURL,
                 session: session,
+                generation: generation,
                 onProgress: onProgress
             )
             if !completed {
@@ -211,9 +247,14 @@ public final class RDPClipboardFileDownloader: @unchecked Sendable {
         fileIndex: Int32,
         to targetURL: URL,
         session: any RDPClipboardFileRangeRequester,
+        generation: UInt64,
         onProgress: (@Sendable (String, UInt64, UInt64) -> Void)? = nil
     ) async -> Bool {
-        guard FileManager.default.createFile(atPath: targetURL.path, contents: nil),
+        var fileAttrs: [FileAttributeKey: Any] = [.posixPermissions: 0o600]
+        #if os(iOS)
+        fileAttrs[.protectionKey] = FileProtectionType.complete
+        #endif
+        guard FileManager.default.createFile(atPath: targetURL.path, contents: nil, attributes: fileAttrs),
               let handle = try? FileHandle(forWritingTo: targetURL)
         else {
             AppLogger.shared.error("Failed to create clipboard file \(descriptor.fileName)", category: "RDP")
@@ -225,14 +266,15 @@ public final class RDPClipboardFileDownloader: @unchecked Sendable {
         let chunkSize: UInt64 = 64 * 1024
         var offset: UInt64 = 0
         while offset < fileSize {
-            guard !Task.isCancelled else { return false }
+            guard !Task.isCancelled, isCurrentGeneration(generation) else { return false }
             let bytesToRead = UInt32(min(chunkSize, fileSize - offset))
             do {
                 let chunk = try await requestChunk(
                     session: session,
                     fileIndex: fileIndex,
                     position: offset,
-                    byteCount: bytesToRead
+                    byteCount: bytesToRead,
+                    generation: generation
                 )
                 guard !chunk.isEmpty, UInt64(chunk.count) <= fileSize - offset else {
                     AppLogger.shared.error("Unexpected chunk size for \(descriptor.fileName) at offset \(offset)", category: "RDP")
@@ -246,26 +288,28 @@ public final class RDPClipboardFileDownloader: @unchecked Sendable {
                 return false
             }
         }
-        return !Task.isCancelled
+        return !Task.isCancelled && isCurrentGeneration(generation)
     }
 
     private func requestChunk(
         session: any RDPClipboardFileRangeRequester,
         fileIndex: Int32,
         position: UInt64,
-        byteCount: UInt32
+        byteCount: UInt32,
+        generation: UInt64
     ) async throws -> Data {
         let streamID = nextStreamID()
         let timeout = chunkTimeout
         return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Data, Error>) in
-            guard !Task.isCancelled else {
-                continuation.resume(throwing: CancelledError())
-                return
-            }
             let timeoutItem = DispatchWorkItem { [weak self] in
                 self?.takeContinuation(for: streamID)?.resume(throwing: TimeoutError())
             }
             lock.lock()
+            if Task.isCancelled || downloadGeneration != generation {
+                lock.unlock()
+                continuation.resume(throwing: CancelledError())
+                return
+            }
             streamContinuations[streamID] = continuation
             streamTimeouts[streamID] = timeoutItem
             lock.unlock()

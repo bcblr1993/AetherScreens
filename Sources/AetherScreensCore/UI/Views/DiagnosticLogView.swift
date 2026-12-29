@@ -62,56 +62,18 @@ public struct DiagnosticLogView: View {
             }
 
             // Filter and Search Bar
-            HStack(spacing: 10) {
-                HStack(spacing: 6) {
-                    Image(systemName: "magnifyingglass")
-                        .font(.system(size: 12))
-                        .foregroundStyle(tokens.inkMutedColor)
-                    TextField(AppLocalization.string("Filter logs..."), text: $filterText)
-                        .textFieldStyle(.plain)
-                        .font(.system(size: 12.5))
-                        .foregroundStyle(tokens.inkPrimaryColor)
-                    if !filterText.isEmpty {
-                        Button {
-                            filterText = ""
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .foregroundStyle(tokens.inkMutedColor)
-                                .frame(minWidth: 24, minHeight: 24)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(AppLocalization.string("Clear filter"))
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 10) {
+                    searchFieldView
+                    filterPickersView(categories: categories)
+                }
+                VStack(alignment: .leading, spacing: 8) {
+                    searchFieldView
+                    HStack(spacing: 8) {
+                        filterPickersView(categories: categories)
+                        Spacer(minLength: 0)
                     }
                 }
-                .padding(.horizontal, 10)
-                .frame(height: 30)
-                .background(tokens.stageColor, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .strokeBorder(tokens.panelBorderColor, lineWidth: 0.85)
-                )
-
-                if !categories.isEmpty {
-                    Picker(AppLocalization.string("Category"), selection: $selectedCategory) {
-                        Text(AppLocalization.string("All Categories")).tag(String?.none)
-                        ForEach(categories, id: \.self) { category in
-                            Text(category).tag(String?.some(category))
-                        }
-                    }
-                    .labelsHidden()
-                    .pickerStyle(.menu)
-                    .frame(width: 126)
-                }
-
-                Picker(AppLocalization.string("Level"), selection: $selectedLevel) {
-                    Text(AppLocalization.string("All Levels")).tag(AppLogger.LogLevel?.none)
-                    ForEach(AppLogger.LogLevel.allCases, id: \.self) { level in
-                        Text(AppLocalization.string(level.rawValue)).tag(AppLogger.LogLevel?.some(level))
-                    }
-                }
-                .labelsHidden()
-                .pickerStyle(.menu)
-                .frame(width: 112)
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
@@ -166,39 +128,21 @@ public struct DiagnosticLogView: View {
             }
 
             // Unified Bottom Action Toolbar
-            HStack(spacing: 10) {
-                Text(AppLocalization.format("%d events", entries.count))
-                    .font(.system(size: 12).monospacedDigit())
-                    .foregroundStyle(tokens.inkMutedColor)
-
-                Spacer()
-
-                if copiedNotice {
-                    Text(AppLocalization.string("Copied to Clipboard!"))
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(Color(red: 0.19, green: 0.82, blue: 0.35))
-                        .transition(.opacity)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 10) {
+                    eventCountBadge(count: entries.count)
+                    Spacer()
+                    actionButtonsRow
                 }
-
-                Button {
-                    copyLogsToClipboard()
-                } label: {
-                    Label(AppLocalization.string("Copy Logs"), systemImage: "doc.on.doc")
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        eventCountBadge(count: entries.count)
+                        Spacer()
+                    }
+                    HStack(spacing: 8) {
+                        actionButtonsRow
+                    }
                 }
-                .buttonStyle(AetherSecondaryCapsuleButtonStyle(tokens: tokens))
-
-                Button(role: .destructive) {
-                    logger.clear()
-                } label: {
-                    Label(AppLocalization.string("Clear"), systemImage: "trash")
-                }
-                .buttonStyle(AetherSecondaryCapsuleButtonStyle(tokens: tokens))
-
-                Button(AppLocalization.string("Close")) {
-                    dismiss()
-                }
-                .buttonStyle(AetherPrimaryCapsuleButtonStyle(tokens: tokens))
-                .keyboardShortcut(.cancelAction)
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
@@ -212,6 +156,97 @@ public struct DiagnosticLogView: View {
         #if os(macOS)
         .frame(width: 660, height: 480)
         #endif
+    }
+
+    private var searchFieldView: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 12))
+                .foregroundStyle(tokens.inkMutedColor)
+            TextField(AppLocalization.string("Filter logs..."), text: $filterText)
+                .textFieldStyle(.plain)
+                .font(.system(size: 12.5))
+                .foregroundStyle(tokens.inkPrimaryColor)
+            if !filterText.isEmpty {
+                Button {
+                    filterText = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(tokens.inkMutedColor)
+                        .frame(minWidth: 24, minHeight: 24)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(AppLocalization.string("Clear filter"))
+            }
+        }
+        .padding(.horizontal, 10)
+        .frame(height: 30)
+        .background(tokens.stageColor, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(tokens.panelBorderColor, lineWidth: 0.85)
+        )
+    }
+
+    @ViewBuilder
+    private func filterPickersView(categories: [String]) -> some View {
+        if !categories.isEmpty {
+            Picker(AppLocalization.string("Category"), selection: $selectedCategory) {
+                Text(AppLocalization.string("All Categories")).tag(String?.none)
+                ForEach(categories, id: \.self) { category in
+                    Text(category).tag(String?.some(category))
+                }
+            }
+            .labelsHidden()
+            .pickerStyle(.menu)
+            .frame(minWidth: 104, maxWidth: 126)
+        }
+
+        Picker(AppLocalization.string("Level"), selection: $selectedLevel) {
+            Text(AppLocalization.string("All Levels")).tag(AppLogger.LogLevel?.none)
+            ForEach(AppLogger.LogLevel.allCases, id: \.self) { level in
+                Text(AppLocalization.string(level.rawValue)).tag(AppLogger.LogLevel?.some(level))
+            }
+        }
+        .labelsHidden()
+        .pickerStyle(.menu)
+        .frame(minWidth: 96, maxWidth: 112)
+    }
+
+    @ViewBuilder
+    private func eventCountBadge(count: Int) -> some View {
+        Text(AppLocalization.format("%d events", count))
+            .font(.system(size: 12).monospacedDigit())
+            .foregroundStyle(tokens.inkMutedColor)
+        if copiedNotice {
+            Text(AppLocalization.string("Copied to Clipboard!"))
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(Color(red: 0.19, green: 0.82, blue: 0.35))
+                .transition(.opacity)
+        }
+    }
+
+    @ViewBuilder
+    private var actionButtonsRow: some View {
+        Button {
+            copyLogsToClipboard()
+        } label: {
+            Label(AppLocalization.string("Copy Logs"), systemImage: "doc.on.doc")
+        }
+        .buttonStyle(AetherSecondaryCapsuleButtonStyle(tokens: tokens))
+
+        Button(role: .destructive) {
+            logger.clear()
+        } label: {
+            Label(AppLocalization.string("Clear"), systemImage: "trash")
+        }
+        .buttonStyle(AetherSecondaryCapsuleButtonStyle(tokens: tokens))
+
+        Button(AppLocalization.string("Close")) {
+            dismiss()
+        }
+        .buttonStyle(AetherPrimaryCapsuleButtonStyle(tokens: tokens))
+        .keyboardShortcut(.cancelAction)
     }
 
     private func colorForLevel(_ level: AppLogger.LogLevel) -> Color {

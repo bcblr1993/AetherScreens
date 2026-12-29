@@ -19,7 +19,10 @@ public struct PerformanceHUDView: View {
     }
 
     private var hudTokens: AetherThemeTokens {
-        themeSnapshot.study.resolveTokens(position: themeSnapshot.spectrumPosition, isDark: true)
+        themeSnapshot.study.resolveTokens(
+            position: themeSnapshot.spectrumPosition,
+            isDark: embeddedInDarkBar ? true : (colorScheme == .dark)
+        )
     }
 
     private var primaryInk: Color {

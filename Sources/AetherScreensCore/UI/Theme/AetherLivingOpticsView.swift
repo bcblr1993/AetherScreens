@@ -358,6 +358,7 @@ public struct AetherAppearanceDeckView: View {
                         .strokeBorder(Color.white.opacity(0.18), lineWidth: 0.8)
                 )
                 .contentShape(Rectangle())
+                #if os(macOS)
                 .gesture(
                     DragGesture(minimumDistance: 0)
                         .onChanged { value in
@@ -368,6 +369,7 @@ public struct AetherAppearanceDeckView: View {
                             controller.spectrumPosition = max(0, min(1, value.location.x / width))
                         }
                 )
+                #endif
                 .accessibilityIdentifier("theme-hero-scrub-card")
             }
             .frame(height: 168)
@@ -443,8 +445,12 @@ public struct AetherAppearanceDeckView: View {
             .buttonStyle(.plain)
             .accessibilityIdentifier("theme-study-pureMonochrome")
 
-            // 6. Symmetrical 5x2 Living Spectrum Swatch Grid
+            // 6. Symmetrical Living Spectrum Swatch Grid (5-col on macOS, adaptive on iOS)
+            #if os(macOS)
             let gridColumns = Array(repeating: GridItem(.flexible(), spacing: 8), count: 5)
+            #else
+            let gridColumns = [GridItem(.adaptive(minimum: 112), spacing: 8)]
+            #endif
             LazyVGrid(columns: gridColumns, spacing: 8) {
                 ForEach(AetherColorStudy.livingStudies) { study in
                     let isSelected = controller.selectedStudy == study

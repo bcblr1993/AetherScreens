@@ -13,6 +13,7 @@ public struct RemoteDesktopView: View {
     @ObservedObject private var lockNotice: CurtainModeManager
     @ObservedObject private var appLockService = AppLockService.shared
     @ObservedObject private var sessionPrefs = AppSessionPreferences.shared
+    @ObservedObject private var snippetStore = QuickSnippetStore.shared
     @Environment(\.dismiss) private var dismiss
     @Environment(\.displayScale) private var displayScale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -24,6 +25,9 @@ public struct RemoteDesktopView: View {
     @State private var isUploadDropTargeted = false
     @State private var isWindowFloating = false
     @State private var isMobileTopBarCollapsed = false
+    #if !os(macOS)
+    @State private var showingDownloadedFileShare = false
+    #endif
     @State private var topBarAutoHide = SessionTopBarAutoHide()
     private let managesSessionLifecycle: Bool
     private let onDisconnect: (() -> Void)?
@@ -330,6 +334,12 @@ public struct RemoteDesktopView: View {
         }
         .onChange(of: appLockService.blocksAccess, initial: true) { _, locked in
             viewModel.setSuspendedByAppLock(locked)
+            if locked {
+                viewModel.activeModalSheet = nil
+                #if !os(macOS)
+                showingDownloadedFileShare = false
+                #endif
+            }
         }
         #if canImport(UIKit)
         .onChange(of: scenePhase) { _, phase in
@@ -359,7 +369,11 @@ public struct RemoteDesktopView: View {
             SessionSSHSheet(viewModel: viewModel, prompt: prompt)
                 .aetherThemeRoot()
         }
-        .sheet(isPresented: $viewModel.isPromptingPassword) {
+        .sheet(isPresented: $viewModel.isPromptingPassword, onDismiss: {
+            if viewModel.hasPendingPasswordPrompt {
+                viewModel.cancelPasswordPrompt()
+            }
+        }) {
             PasswordPromptSheet(
                 deviceName: viewModel.device.name,
                 host: viewModel.device.host,
@@ -696,9 +710,15 @@ public struct RemoteDesktopView: View {
                      : AppLocalization.format("%d files ready from %@", viewModel.downloadedRemoteFiles.count, viewModel.device.name))
                     .font(.caption.weight(.semibold))
 
+                #if canImport(AppKit)
                 Text(AppLocalization.string("Drag badge to Mac Finder/Desktop, or press ⌘V"))
                     .font(.caption2)
                     .foregroundStyle(.secondary)
+                #else
+                Text(AppLocalization.string("Tap Share to save or open received files."))
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                #endif
             }
 
             Spacer(minLength: 6)
@@ -729,14 +749,32 @@ public struct RemoteDesktopView: View {
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
+            #else
+            Button {
+                showingDownloadedFileShare = true
+            } label: {
+                Label(AppLocalization.string("Share"), systemImage: "square.and.arrow.up")
+                    .font(.caption)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .sheet(isPresented: $showingDownloadedFileShare) {
+                DownloadedFileShareSheet(urls: viewModel.downloadedRemoteFiles)
+            }
             #endif
 
             Button {
                 viewModel.downloadedRemoteFiles = []
             } label: {
+                #if canImport(AppKit)
                 Image(systemName: "xmark")
                     .frame(width: 24, height: 24)
                     .contentShape(Rectangle())
+                #else
+                Image(systemName: "xmark")
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+                #endif
             }
             .buttonStyle(.plain)
             .accessibilityLabel(AppLocalization.string("Dismiss"))
@@ -1170,7 +1208,8 @@ public struct RemoteDesktopView: View {
                 .accessibilityIdentifier("session-receive-file")
                 Toggle(AppLocalization.string("Observe Only"), isOn: $viewModel.isObserveOnly)
                 Menu {
-                    Toggle(AppLocalization.string("Auto Clipboard Sync"), isOn: $viewModel.isAutoClipboardSyncEnabled)
+                    Toggle(AppLocalization.string("Auto Text Clipboard Sync"), isOn: $viewModel.isAutoClipboardSyncEnabled)
+                    Toggle(AppLocalization.string("Auto-Download Copied Remote Files"), isOn: $viewModel.isAutoRemoteFileSyncEnabled)
                     Divider()
                     Button {
                         viewModel.sendLocalClipboardToRemote()
@@ -1198,11 +1237,19 @@ public struct RemoteDesktopView: View {
                     }
                     if !viewModel.downloadedRemoteFiles.isEmpty {
                         Divider()
+                        #if canImport(AppKit)
                         Button {
                             viewModel.revealDownloadedFiles()
                         } label: {
                             Label(AppLocalization.string("Show Received Files in Finder"), systemImage: "folder")
                         }
+                        #else
+                        Button {
+                            showingDownloadedFileShare = true
+                        } label: {
+                            Label(AppLocalization.string("Share Received Files"), systemImage: "square.and.arrow.up")
+                        }
+                        #endif
                     }
                 } label: {
                     Label(AppLocalization.string("Clipboard"), systemImage: "doc.on.clipboard")
@@ -1543,7 +1590,7 @@ public struct RemoteDesktopView: View {
                         Label(snippet.title, systemImage: snippet.appendReturn ? "terminal.fill" : "text.insert")
                     }
                 }
-                if !QuickSnippetStore.shared.snippets.isEmpty {
+                if !snippetStore.snippets.isEmpty {
                     Divider()
                 }
                 Button {

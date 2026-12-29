@@ -21,6 +21,10 @@ targets:
       - Assets.xcassets
       - PrivacyInfo.xcprivacy
       - path: ../assets/localization
+      - path: ../assets/licenses/ThirdPartyNotices.txt
+        buildPhase: resources
+      - path: ../assets/licenses/BigInt-MIT.txt
+        buildPhase: resources
     dependencies:
       - package: AetherScreens
         product: AetherScreensCore
@@ -57,11 +61,9 @@ targets:
           - UIInterfaceOrientationPortraitUpsideDown
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
-        NSLocalNetworkUsageDescription: 'Discover nearby computers for remote screen sharing.'
+        ITSAppUsesNonExemptEncryption: false
+        NSLocalNetworkUsageDescription: 'Connect to computers on your local network for remote screen sharing.'
         NSFaceIDUsageDescription: 'Unlock your saved computers and remote sessions with Face ID.'
-        NSBonjourServices:
-          - _rfb._tcp
-          - _apple-sas._tcp
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.aethernative.aetherscreens.ios

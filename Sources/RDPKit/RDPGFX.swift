@@ -1124,11 +1124,13 @@ struct RDPGFXAVC444BitmapStream: Equatable, Sendable {
 struct RDPGFXAlphaBitmapStream: Equatable, Sendable {
     private static let alphaSignature: UInt16 = 0x414C
 
+    private static let maximumAlphaPixelCount = 64 * 1024 * 1024
+
     var compressed: Bool
     var alphaValues: Data
 
     static func parse(from data: Data, pixelCount: Int) throws -> RDPGFXAlphaBitmapStream {
-        guard pixelCount >= 0 else {
+        guard pixelCount >= 0, pixelCount <= Self.maximumAlphaPixelCount else {
             throw RDPDecodeError.invalidRDPGFXPDU
         }
 
@@ -1250,6 +1252,9 @@ struct RDPGFXResetGraphicsPDU: Equatable, Sendable {
 }
 
 struct RDPGFXCreateSurfacePDU: Equatable, Sendable {
+    static let maximumDimension: UInt16 = 16_384
+    static let maximumPixelBytes = 256 * 1024 * 1024
+
     var surfaceID: UInt16
     var width: UInt16
     var height: UInt16
@@ -1267,7 +1272,15 @@ struct RDPGFXCreateSurfacePDU: Equatable, Sendable {
         let width = try cursor.readLittleEndianUInt16()
         let height = try cursor.readLittleEndianUInt16()
         let pixelFormat = try cursor.readUInt8()
-        guard RDPGFXPixelFormat.isValid(pixelFormat) else {
+        let (pixelCount, overflow) = Int(width).multipliedReportingOverflow(by: Int(height))
+        guard RDPGFXPixelFormat.isValid(pixelFormat),
+              width > 0,
+              height > 0,
+              width <= Self.maximumDimension,
+              height <= Self.maximumDimension,
+              !overflow,
+              pixelCount <= Self.maximumPixelBytes / 4
+        else {
             throw RDPDecodeError.invalidRDPGFXPDU
         }
 

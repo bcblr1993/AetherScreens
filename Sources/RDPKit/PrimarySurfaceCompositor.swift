@@ -64,11 +64,24 @@ final class RDPPrimarySurfaceCompositor {
 
     private func blit(_ command: RDPSurfaceBitsCommand) throws {
         let bitmap = command.bitmapData
+        let sourceWidth = Int(bitmap.width)
+        let sourceHeight = Int(bitmap.height)
+        let destinationX = Int(command.destinationLeft)
+        let destinationY = Int(command.destinationTop)
+        guard sourceWidth > 0,
+              sourceHeight > 0,
+              destinationX >= 0,
+              destinationY >= 0,
+              destinationX <= width - sourceWidth,
+              destinationY <= height - sourceHeight
+        else {
+            throw RDPDecodeError.invalidGraphicsUpdatePDU
+        }
         if bitmap.codecID == 1 {
             let decoded = try RDPNSCodecDecoder.decode(
                 bitmap.bitmapData,
-                width: Int(bitmap.width),
-                height: Int(bitmap.height)
+                width: sourceWidth,
+                height: sourceHeight
             )
             try blitDecodedSurfaceBitmap(decoded, command: command)
             return
@@ -81,21 +94,9 @@ final class RDPPrimarySurfaceCompositor {
             return
         }
 
-        let sourceWidth = Int(bitmap.width)
-        let sourceHeight = Int(bitmap.height)
         let sourceBytesPerPixel = try bytesPerPixel(for: bitmap.bitsPerPixel)
         let sourceBytesPerRow = alignedBytesPerRow(width: sourceWidth, bytesPerPixel: sourceBytesPerPixel)
         guard bitmap.bitmapData.count == sourceBytesPerRow * sourceHeight else {
-            throw RDPDecodeError.invalidGraphicsUpdatePDU
-        }
-
-        let destinationX = Int(command.destinationLeft)
-        let destinationY = Int(command.destinationTop)
-        guard destinationX >= 0,
-              destinationY >= 0,
-              destinationX + sourceWidth <= width,
-              destinationY + sourceHeight <= height
-        else {
             throw RDPDecodeError.invalidGraphicsUpdatePDU
         }
 

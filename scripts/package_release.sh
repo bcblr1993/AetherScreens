@@ -30,6 +30,7 @@ bash scripts/embed_sparkle.sh "$APP_DIR" "$SIGNING_IDENTITY"
 cp assets/branding/AppIcon-v2.icns "$APP_DIR/Contents/Resources/AppIcon.icns"
 cp assets/licenses/BigInt-MIT.txt "$APP_DIR/Contents/Resources/BigInt-MIT.txt"
 cp assets/licenses/ThirdPartyNotices.txt "$APP_DIR/Contents/Resources/ThirdPartyNotices.txt"
+cp ios/PrivacyInfo.xcprivacy "$APP_DIR/Contents/Resources/PrivacyInfo.xcprivacy"
 ditto "$(dirname "$RELEASE_BIN")/AetherScreens_AetherScreensCore.bundle" "$APP_DIR/Contents/Resources/AetherScreens_AetherScreensCore.bundle"
 cp -R assets/localization/*.lproj "$APP_DIR/Contents/Resources/"
 cat > "$APP_DIR/Contents/Info.plist" <<PLIST
@@ -58,8 +59,7 @@ cat > "$APP_DIR/Contents/Info.plist" <<PLIST
 <key>NSHighResolutionCapable</key><true/>
 <key>NSPrincipalClass</key><string>NSApplication</string>
 <key>NSHumanReadableCopyright</key><string>Copyright © 2026 Aether Native.</string>
-<key>NSLocalNetworkUsageDescription</key><string>Discover nearby Macs with Screen Sharing enabled.</string>
-<key>NSBonjourServices</key><array><string>_rfb._tcp</string><string>_apple-sas._tcp</string></array>
+<key>NSLocalNetworkUsageDescription</key><string>Connect to computers on your local network for remote screen sharing.</string>
 </dict></plist>
 PLIST
 sign_with_retry() {

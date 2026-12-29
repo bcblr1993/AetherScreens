@@ -275,7 +275,7 @@ public final class SessionViewModel: ObservableObject, Identifiable {
     var lastReceivedClipboardFileURLs: [URL]?
     public var canRememberPassword: Bool { !isTemporary }
     private let deviceStore: DeviceStore
-    private nonisolated let callbackGeneration = SessionCallbackGeneration()
+    nonisolated let callbackGeneration = SessionCallbackGeneration()
     private nonisolated let lockShortcutGeneration = SessionCallbackGeneration()
     private nonisolated let foregroundGeneration = SessionCallbackGeneration()
     private nonisolated let qualityGeneration = SessionCallbackGeneration()
@@ -1141,6 +1141,11 @@ public final class SessionViewModel: ObservableObject, Identifiable {
         }
     }
 
+    /// True when an interactive auth continuation is suspended waiting for user input.
+    public var hasPendingPasswordPrompt: Bool {
+        passwordContinuation != nil || macAccountContinuation != nil
+    }
+
     /// Cancel interactive password prompt
     public func cancelPasswordPrompt() {
         reconnectPolicy.stop()
@@ -1297,7 +1302,7 @@ public final class SessionViewModel: ObservableObject, Identifiable {
     }
 
     /// Explicit user close; lifecycle cleanup alone must never trigger remote actions.
-    private var isDisconnectRequested = false
+    private(set) var isDisconnectRequested = false
     private var activeHistoryEntryID: UUID?
     public func requestDisconnect() {
         guard !isDisconnectRequested else { return }
@@ -1365,7 +1370,8 @@ public final class SessionViewModel: ObservableObject, Identifiable {
         metalRenderer?.setUploadBufferCachingEnabled(false)
         cancelSSHSetup()
         resetPendingModifierWheels()
-        fallbackFramePipeline.begin(generation: callbackGeneration.advance(frameGate: frameUpdateGate))
+        let endGeneration = callbackGeneration.advance(frameGate: frameUpdateGate)
+        fallbackFramePipeline.begin(generation: endGeneration)
         cursorUpdates.send(nil)
         metrics.reset()
         releaseToolbarHeldKeys()
@@ -1375,6 +1381,7 @@ public final class SessionViewModel: ObservableObject, Identifiable {
         rdpAudioPlayer = nil
         let framebuffer = self.framebuffer
         let deviceId = device.id
+        let generationGuard = self.callbackGeneration
         // A failed/unopened attempt may still have an allocated blank framebuffer.
         // Preserve the last successful preview until this attempt received a frame.
         if !isTemporary && hasReceivedFirstFrame {
@@ -1382,7 +1389,9 @@ public final class SessionViewModel: ObservableObject, Identifiable {
                 if let image = framebuffer.makeCGImage() {
                     ThumbnailStore.shared.saveThumbnail(image, for: deviceId)
                 }
-                framebuffer.reclaimStorage()
+                if generationGuard.matches(endGeneration) {
+                    framebuffer.reclaimStorage()
+                }
             }
         } else {
             framebuffer.reclaimStorage()
@@ -2172,7 +2181,18 @@ public final class SessionViewModel: ObservableObject, Identifiable {
             }
             lastSentClipboardFileURLs = urls
             lastSentClipboardText = nil
-            _ = publishFilesToRDP(urls: urls, notify: false)
+            let isSmallFlatFileSelection: Bool = urls.count <= 8 && urls.allSatisfy { url in
+                guard url.isFileURL,
+                      let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .fileSizeKey]),
+                      values.isDirectory != true,
+                      let size = values.fileSize else { return false }
+                return size <= 4 * 1024 * 1024
+            }
+            if immediateForPaste || isSmallFlatFileSelection {
+                _ = publishFilesToRDP(urls: urls, notify: false)
+            } else {
+                publishFilesToRDPInBackground(urls: urls)
+            }
             return
         }
 
@@ -2339,7 +2359,7 @@ private final class RDPProgressGate: @unchecked Sendable {
     }
 }
 
-private final class SessionCallbackGeneration: @unchecked Sendable {
+final class SessionCallbackGeneration: @unchecked Sendable {
     private let lock = NSLock()
     private var value = UUID()
     func capture() -> UUID { lock.lock(); defer { lock.unlock() }; return value }

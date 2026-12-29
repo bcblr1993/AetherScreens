@@ -74,21 +74,38 @@ public final class TailscaleClient: Sendable {
         guard let executablePath = candidatePaths.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {
             throw TailscaleError.localCLINotAvailable
         }
-        return try await Task.detached(priority: .utility) {
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: executablePath)
-            process.arguments = ["status", "--json"]
-            let outPipe = Pipe()
-            process.standardOutput = outPipe
-            process.standardError = FileHandle.nullDevice
-            try process.run()
-            let data = outPipe.fileHandleForReading.readDataToEndOfFile()
-            process.waitUntilExit()
-            guard process.terminationStatus == 0, !data.isEmpty else {
-                throw TailscaleError.localCLINotAvailable
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                let queue = DispatchQueue(label: "com.aethernative.aetherscreens.tailscale-cli", qos: .utility)
+                queue.async {
+                    let process = Process()
+                    process.executableURL = URL(fileURLWithPath: executablePath)
+                    process.arguments = ["status", "--json"]
+                    let outPipe = Pipe()
+                    process.standardOutput = outPipe
+                    process.standardError = FileHandle.nullDevice
+                    let timeoutItem = DispatchWorkItem {
+                        if process.isRunning { process.terminate() }
+                    }
+                    DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 10, execute: timeoutItem)
+                    do {
+                        try process.run()
+                        let data = outPipe.fileHandleForReading.readDataToEndOfFile()
+                        process.waitUntilExit()
+                        timeoutItem.cancel()
+                        guard process.terminationStatus == 0, !data.isEmpty else {
+                            continuation.resume(throwing: TailscaleError.localCLINotAvailable)
+                            return
+                        }
+                        let devices = try parseLocalStatusJSON(data)
+                        continuation.resume(returning: devices)
+                    } catch {
+                        timeoutItem.cancel()
+                        continuation.resume(throwing: error)
+                    }
+                }
             }
-            return try parseLocalStatusJSON(data)
-        }.value
+        } onCancel: {}
         #else
         throw TailscaleError.localCLINotAvailable
         #endif
@@ -98,10 +115,17 @@ public final class TailscaleClient: Sendable {
     private let tailnet: String
     private let session: URLSession
 
-    public init(apiKey: String, tailnet: String = "-", session: URLSession = .shared) {
+    private static let ephemeralSession: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.urlCache = nil
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        return URLSession(configuration: config)
+    }()
+
+    public init(apiKey: String, tailnet: String = "-", session: URLSession? = nil) {
         self.apiKey = apiKey
         self.tailnet = tailnet.isEmpty ? "-" : tailnet
-        self.session = session
+        self.session = session ?? Self.ephemeralSession
     }
 
     private static let tailnetAllowedCharacters: CharacterSet = {
@@ -126,6 +150,7 @@ public final class TailscaleClient: Sendable {
         }
 
         var request = URLRequest(url: url)
+        request.cachePolicy = .reloadIgnoringLocalCacheData
         request.httpMethod = "GET"
         request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Accept")

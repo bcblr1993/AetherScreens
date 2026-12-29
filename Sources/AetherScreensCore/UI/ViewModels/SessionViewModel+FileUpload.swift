@@ -36,12 +36,17 @@ extension SessionViewModel {
             && !isPreparingFileUpload && !fileUploadCoordinator.isBusy
     }
 
-    func collectLocalFiles(from urls: [URL]) -> (files: [RDPClipboardLocalFile], names: [String]) {
+    nonisolated static let maximumRDPClipboardFileCount = 256
+    nonisolated static let maximumRDPClipboardTotalBytes: UInt64 = 256 * 1024 * 1024
+
+    nonisolated static func collectLocalFilesSnapshot(from urls: [URL]) -> (files: [RDPClipboardLocalFile], names: [String]) {
         var localFiles: [RDPClipboardLocalFile] = []
         var transferredNames: [String] = []
+        var totalBytes: UInt64 = 0
         let fileManager = FileManager.default
 
         for rootURL in urls {
+            guard localFiles.count < maximumRDPClipboardFileCount else { break }
             guard rootURL.isFileURL else { continue }
             let accessed = rootURL.startAccessingSecurityScopedResource()
             defer { if accessed { rootURL.stopAccessingSecurityScopedResource() } }
@@ -65,6 +70,7 @@ extension SessionViewModel {
                     options: [.skipsHiddenFiles]
                 ) {
                     for case let itemURL as URL in enumerator {
+                        guard localFiles.count < maximumRDPClipboardFileCount else { break }
                         guard let resourceValues = try? itemURL.resourceValues(forKeys: [.isDirectoryKey, .fileSizeKey]) else { continue }
                         guard let subComponents = Self.relativeComponents(of: itemURL, under: rootURL) else { continue }
                         let winRelativePath = ([rootName] + subComponents).joined(separator: "\\")
@@ -77,11 +83,19 @@ extension SessionViewModel {
                             )
                             localFiles.append(RDPClipboardLocalFile(descriptor: subDirDesc, contents: Data()))
                         } else {
+                            let estimatedSize = UInt64(max(0, resourceValues.fileSize ?? 0))
+                            guard estimatedSize <= maximumRDPClipboardTotalBytes - totalBytes else {
+                                AppLogger.shared.warning("Skipping RDP clipboard file \(winRelativePath): exceeds \(maximumRDPClipboardTotalBytes) byte budget", category: "RDP")
+                                continue
+                            }
                             if let data = try? Data(contentsOf: itemURL, options: .mappedIfSafe) {
+                                let actualSize = UInt64(data.count)
+                                guard actualSize <= maximumRDPClipboardTotalBytes - totalBytes else { continue }
+                                totalBytes += actualSize
                                 let fileDesc = RDPClipboardFileDescriptorW(
                                     flags: RDPClipboardFileDescriptorFlags.attributes | RDPClipboardFileDescriptorFlags.fileSize | RDPClipboardFileDescriptorFlags.unicode,
                                     fileAttributes: RDPClipboardFileAttributes.archive,
-                                    fileSize: UInt64(data.count),
+                                    fileSize: actualSize,
                                     fileName: winRelativePath
                                 )
                                 localFiles.append(RDPClipboardLocalFile(descriptor: fileDesc, contents: data))
@@ -90,8 +104,16 @@ extension SessionViewModel {
                     }
                 }
             } else {
+                let estimatedSize = UInt64(max(0, (try? rootURL.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0))
+                guard estimatedSize <= maximumRDPClipboardTotalBytes - totalBytes else {
+                    AppLogger.shared.warning("Skipping RDP clipboard file \(rootName): exceeds \(maximumRDPClipboardTotalBytes) byte budget", category: "RDP")
+                    continue
+                }
                 do {
                     let data = try Data(contentsOf: rootURL, options: .mappedIfSafe)
+                    let actualSize = UInt64(data.count)
+                    guard actualSize <= maximumRDPClipboardTotalBytes - totalBytes else { continue }
+                    totalBytes += actualSize
                     localFiles.append(RDPClipboardLocalFile(fileName: rootName, contents: data))
                 } catch {
                     AppLogger.shared.error("Failed to read file \(rootName) for RDP transfer: \(error)", category: "RDP")
@@ -100,6 +122,10 @@ extension SessionViewModel {
         }
 
         return (localFiles, transferredNames)
+    }
+
+    func collectLocalFiles(from urls: [URL]) -> (files: [RDPClipboardLocalFile], names: [String]) {
+        Self.collectLocalFilesSnapshot(from: urls)
     }
 
     /// Enumerators may report /private/var while the root is /var, so compare resolved path components.
@@ -111,6 +137,27 @@ extension SessionViewModel {
             + [standardizedItem.lastPathComponent]
         guard item.count > root.count, Array(item.prefix(root.count)) == root else { return nil }
         return Array(item.dropFirst(root.count))
+    }
+
+    /// Background-safe entry point used by automatic clipboard polling so directory traversal
+    /// and file mapping never stall `@MainActor`.
+    func publishFilesToRDPInBackground(urls: [URL]) {
+        guard isRDP, rdpClient != nil else { return }
+        let generation = callbackGeneration.capture()
+        Task.detached(priority: .utility) { [weak self, urls, generation] in
+            let (localFiles, _) = SessionViewModel.collectLocalFilesSnapshot(from: urls)
+            guard !localFiles.isEmpty else { return }
+            await MainActor.run { [weak self] in
+                guard let self,
+                      self.callbackGeneration.matches(generation),
+                      self.sessionState == .connected,
+                      let rdp = self.rdpClient else { return }
+                self.lastSentClipboardFileURLs = urls
+                self.lastSentClipboardText = self.clipboardReader()
+                self.lastObservedClipboardChangeCount = self.clipboardChangeCount()
+                rdp.publishLocalFiles(localFiles)
+            }
+        }
     }
 
     @discardableResult

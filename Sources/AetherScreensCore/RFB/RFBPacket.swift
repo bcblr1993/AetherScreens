@@ -92,14 +92,14 @@ public struct RFBPixelFormat: Equatable, Sendable {
         let bigEndianFlag = data[data.startIndex + 2]
         let trueColorFlag = data[data.startIndex + 3]
         
-        let redMax = data.subdata(in: (data.startIndex + 4)..<(data.startIndex + 6)).withUnsafeBytes {
-            $0.load(as: UInt16.self).bigEndian
+        let redMax = data.withUnsafeBytes {
+            $0.loadUnaligned(fromByteOffset: 4, as: UInt16.self).bigEndian
         }
-        let greenMax = data.subdata(in: (data.startIndex + 6)..<(data.startIndex + 8)).withUnsafeBytes {
-            $0.load(as: UInt16.self).bigEndian
+        let greenMax = data.withUnsafeBytes {
+            $0.loadUnaligned(fromByteOffset: 6, as: UInt16.self).bigEndian
         }
-        let blueMax = data.subdata(in: (data.startIndex + 8)..<(data.startIndex + 10)).withUnsafeBytes {
-            $0.load(as: UInt16.self).bigEndian
+        let blueMax = data.withUnsafeBytes {
+            $0.loadUnaligned(fromByteOffset: 8, as: UInt16.self).bigEndian
         }
         let redShift = data[data.startIndex + 10]
         let greenShift = data[data.startIndex + 11]

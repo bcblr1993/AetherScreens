@@ -38,7 +38,9 @@ final class SessionWindowToolbarController: NSObject, NSToolbarDelegate {
         .aetherThemeRoot()
 
         let restoreHosting = NSHostingView(rootView: restoreRoot)
-        restoreHosting.frame = NSRect(x: 0, y: 0, width: 74, height: 22)
+        restoreHosting.sizingOptions = [.intrinsicContentSize]
+        let fitSize = restoreHosting.fittingSize
+        restoreHosting.frame = NSRect(x: 0, y: 0, width: max(84, ceil(fitSize.width)), height: max(22, ceil(fitSize.height)))
         restoreAccessory.view = restoreHosting
         restoreAccessory.layoutAttribute = .right
 
@@ -161,7 +163,8 @@ struct MacSessionToolbarControlsView: View {
     @ObservedObject private var displayManager: MultiDisplayManager
     @ObservedObject private var lockNotice: CurtainModeManager
     @ObservedObject private var sessionPrefs = AppSessionPreferences.shared
-    @State private var isWindowFloating = false
+    @ObservedObject private var snippetStore = QuickSnippetStore.shared
+    @State private var isWindowFloating: Bool
 
     let onHideToolbar: () -> Void
     let onDisconnect: () -> Void
@@ -173,6 +176,7 @@ struct MacSessionToolbarControlsView: View {
     ) {
         self.viewModel = viewModel
         self.displayManager = viewModel.multiDisplayManager
+        self._isWindowFloating = State(initialValue: SessionWindowManager.shared.isFloating(for: viewModel))
         self.lockNotice = viewModel.curtainManager
         self.onHideToolbar = onHideToolbar
         self.onDisconnect = onDisconnect

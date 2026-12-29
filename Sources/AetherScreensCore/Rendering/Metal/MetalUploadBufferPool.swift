@@ -36,7 +36,18 @@ final class MetalUploadBufferPool: @unchecked Sendable {
 
     func recycle(_ buffer: MTLBuffer) {
         lock.lock(); defer { lock.unlock() }
-        guard cachingEnabled, available.count < countLimit, buffer.length <= byteLimit - bytes else { return }
+        guard cachingEnabled, countLimit > 0, buffer.length <= byteLimit else { return }
+        // Evict strictly smaller idle buffers when full so larger dirty-rect uploads
+        // are not starved by tiny cached tiles, while keeping existing equal-or-larger buffers.
+        while available.count >= countLimit || buffer.length > byteLimit - bytes {
+            guard let evictIndex = available.indices.min(by: { available[$0].length < available[$1].length }),
+                  available[evictIndex].length < buffer.length else {
+                break
+            }
+            let evicted = available.remove(at: evictIndex)
+            bytes -= evicted.length
+        }
+        guard available.count < countLimit, buffer.length <= byteLimit - bytes else { return }
         available.append(buffer)
         bytes += buffer.length
     }

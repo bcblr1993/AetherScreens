@@ -92,6 +92,16 @@ private struct ExternalSessionCanvas: View {
         }
         .onReceive(viewModel.frameUpdates) { surface.renderer?.notifyFrameUpdated() }
         .onAppear { surface.renderer?.notifyFrameUpdated() }
+        .onChange(of: viewModel.sessionState) { _, newState in
+            if case .disconnected = newState {
+                surface.renderer?.releaseSessionResources()
+            } else if case .failed = newState {
+                surface.renderer?.releaseSessionResources()
+            }
+        }
+        .onDisappear {
+            surface.renderer?.releaseSessionResources()
+        }
         .allowsHitTesting(false)
     }
 }

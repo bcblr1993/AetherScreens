@@ -24,9 +24,18 @@ public final class RFBClient: @unchecked Sendable {
     public var isNativeDisplaySession: Bool { appleRecordCodec != nil }
     public private(set) var serverSupportsMacAccountAuth: Bool = false
 
-    public private(set) var state: State = .disconnected {
-        didSet {
-            onStateChanged?(state)
+    private var _state: State = .disconnected
+    public var state: State {
+        get {
+            inputLock.lock()
+            defer { inputLock.unlock() }
+            return _state
+        }
+        set {
+            inputLock.lock()
+            _state = newValue
+            inputLock.unlock()
+            onStateChanged?(newValue)
         }
     }
 
@@ -210,11 +219,27 @@ public final class RFBClient: @unchecked Sendable {
         guard state == .connecting, connection == nil else { return }
         AppLogger.shared.info("Initiating connection to \(host):\(port)...", category: "Network")
 
-        let nwHost = NWEndpoint.Host(loopbackForwardingPort == nil ? host : "127.0.0.1")
-        let nwPort = NWEndpoint.Port(rawValue: loopbackForwardingPort ?? port)!
+        let rawHost = loopbackForwardingPort == nil ? host : "127.0.0.1"
+        let trimmedHost = rawHost.trimmingCharacters(in: .whitespacesAndNewlines)
+        let unbracketedHost: String
+        if trimmedHost.hasPrefix("["), trimmedHost.hasSuffix("]"), trimmedHost.count >= 2 {
+            unbracketedHost = String(trimmedHost.dropFirst().dropLast())
+        } else {
+            unbracketedHost = trimmedHost
+        }
+        let nwHost = NWEndpoint.Host(unbracketedHost)
+        let targetPort = loopbackForwardingPort ?? port
+        guard targetPort > 0, let nwPort = NWEndpoint.Port(rawValue: targetPort) else {
+            state = .failed("Invalid port number (0)")
+            return
+        }
 
         let tcpOptions = NWProtocolTCP.Options()
         tcpOptions.noDelay = true // Disable Nagle's algorithm for interactive responsiveness
+        tcpOptions.enableKeepalive = true
+        tcpOptions.keepaliveIdle = 30
+        tcpOptions.keepaliveInterval = 10
+        tcpOptions.keepaliveCount = 3
         let params = NWParameters(tls: nil, tcp: tcpOptions)
 
         let conn = NWConnection(host: nwHost, port: nwPort, using: params)
@@ -311,17 +336,18 @@ public final class RFBClient: @unchecked Sendable {
         decryptedReadBuffer.clear(keepingCapacity: false)
         firstFrameDeadline = nil
         isAwaitingInteractiveCredentials = false
-        inputLock.unlock()
-        AppLogger.shared.info("Disconnecting session with \(host)", category: "Network")
-        stopTransportReports()
         let previous = connection
         connection = nil
         closingConnection = nil
-        readBuffer.clear(keepingCapacity: false)
         appleClipboardReadID = nil
+        _state = .disconnected
+        inputLock.unlock()
+        AppLogger.shared.info("Disconnecting session with \(host)", category: "Network")
+        stopTransportReports()
+        readBuffer.clear(keepingCapacity: false)
         // Invalidate callbacks before cancellation can deliver a terminal receive.
         previous?.cancel()
-        state = .disconnected
+        onStateChanged?(.disconnected)
     }
 
     /// Send a final complete chord before ending this socket's outgoing stream.
@@ -1153,7 +1179,11 @@ public final class RFBClient: @unchecked Sendable {
                             self.readRectangles(count: count - 1)
                             return
                         }
-                        guard let layout = RFBDecoder.parseDisplayLayout(prefix + screens, width: header.width, height: header.height) else {
+                        guard let layout = RFBDecoder.parseDisplayLayout(prefix + screens, width: header.width, height: header.height),
+                              layout.width > 0, layout.height > 0,
+                              Int(layout.width) <= Framebuffer.maximumDimension,
+                              Int(layout.height) <= Framebuffer.maximumDimension,
+                              Int(layout.width) <= ZRLEDecoder.maximumPixelBytes / 4 / Int(layout.height) else {
                             self.handleFailure("Invalid remote display layout")
                             return
                         }
@@ -1820,9 +1850,13 @@ public final class RFBClient: @unchecked Sendable {
 
     private func sendData(_ data: Data, completion: (@Sendable () -> Void)? = nil,
                           processed: (@Sendable (Bool) -> Void)? = nil) {
-        guard let connection else { processed?(false); return }
-        let wire: Data
         inputLock.lock()
+        guard let connection else {
+            inputLock.unlock()
+            processed?(false)
+            return
+        }
+        let wire: Data
         do {
             if let codec = appleRecordCodec {
                 var encoded = Data()
@@ -1834,13 +1868,14 @@ public final class RFBClient: @unchecked Sendable {
                 }
                 wire = encoded
             } else { wire = data }
-            inputLock.unlock()
         } catch {
             inputLock.unlock()
             handleFailure("Native encrypted write failed")
             processed?(false)
             return
         }
+        // Keep inputLock held across NWConnection.send so Apple encrypted records
+        // are always enqueued to the transport in exact CBC-IV / sequence order.
         connection.send(content: wire, completion: .contentProcessed({ [weak self, weak connection] error in
             guard let self, let connection, self.connection === connection else {
                 processed?(false)
@@ -1855,6 +1890,7 @@ public final class RFBClient: @unchecked Sendable {
             processed?(true)
             completion?()
         }))
+        inputLock.unlock()
     }
 
     private func readTightRectangle(x: Int, y: Int, width: Int, height: Int, remaining: Int,
@@ -2121,18 +2157,19 @@ public final class RFBClient: @unchecked Sendable {
         decryptedReadBuffer.clear(keepingCapacity: false)
         firstFrameDeadline = nil
         isAwaitingInteractiveCredentials = false
-        inputLock.unlock()
-        AppLogger.shared.error("Session failed: \(message)", category: "RFB")
-        stopTransportReports()
         let previous = connection
         connection = nil
         closingConnection = nil
-        readBuffer.clear(keepingCapacity: false)
         appleClipboardReadID = nil
+        _state = .failed(message)
+        inputLock.unlock()
+        AppLogger.shared.error("Session failed: \(message)", category: "RFB")
+        stopTransportReports()
+        readBuffer.clear(keepingCapacity: false)
         previous?.cancel()
         // A failure observer may reconnect synchronously. Teardown must finish
         // before publishing, so it cannot cancel the replacement connection.
-        state = .failed(message)
+        onStateChanged?(.failed(message))
     }
 }
 

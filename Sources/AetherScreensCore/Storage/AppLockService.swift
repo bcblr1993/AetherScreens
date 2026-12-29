@@ -164,16 +164,30 @@ public final class AppLockService: ObservableObject {
         }
     }
 
+    deinit {
+        for observer in lifecycleObservers {
+            NotificationCenter.default.removeObserver(observer)
+        }
+    }
+
     /// Explicitly trigger app lock if locking is enabled.
     public func lock() {
         guard isLockEnabled else { return }
         isLocked = true
+        KeychainStore.shared.purgeInMemoryCache()
     }
 
     /// Record time when app moves to background.
     public func handleAppDidEnterBackground(date: Date = Date()) {
         guard isLockEnabled else { return }
         lastBackgroundDate = date
+        #if canImport(UIKit)
+        // Lock immediately before iOS captures the App Switcher snapshot when set to .immediately.
+        if autoLockInterval == .immediately {
+            isLocked = true
+            KeychainStore.shared.purgeInMemoryCache()
+        }
+        #endif
     }
 
     /// Check elapsed time and lock if timeout interval exceeded.
@@ -219,6 +233,7 @@ public final class AppLockService: ObservableObject {
             let success = await authEvaluator(reason)
             if success {
                 isLocked = false
+                lastBackgroundDate = nil
             }
             return success
         }

@@ -355,6 +355,14 @@ final class AppleFileCopyStagingFile {
         return destination
     }
 
+    private static let blockedRemoteExtendedAttributes: Set<String> = [
+        "com.apple.quarantine",
+        "com.apple.provenance",
+        "com.apple.macl",
+        "com.apple.decmpfs",
+        "com.apple.rootless"
+    ]
+
     private func applyExtendedAttributes() throws {
         guard !item.extensions.isEmpty else { return }
         guard let block = try AppleFileCopyAttributeBlock.decode(item.extensions),
@@ -369,6 +377,11 @@ final class AppleFileCopyStagingFile {
             // a duplicate attribute silently replace that materialized fork.
             guard !entry.name.isEmpty, entry.name != Data("com.apple.ResourceFork".utf8) else {
                 throw Failure.unsupportedItem
+            }
+            if let attrName = String(data: entry.name, encoding: .utf8)?.lowercased(),
+               Self.blockedRemoteExtendedAttributes.contains(attrName) || attrName.hasPrefix("com.apple.security.") {
+                // Skip security-sensitive macOS attributes supplied by remote peers.
+                continue
             }
             let name = entry.name.map { CChar(bitPattern: $0) } + [0]
             let status = name.withUnsafeBufferPointer { namePointer in

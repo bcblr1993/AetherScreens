@@ -50,15 +50,12 @@
 	</array>
 	<key>CFBundleVersion</key>
 	<string>$(CURRENT_PROJECT_VERSION)</string>
-	<key>NSBonjourServices</key>
-	<array>
-		<string>_rfb._tcp</string>
-		<string>_apple-sas._tcp</string>
-	</array>
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
 	<key>NSFaceIDUsageDescription</key>
 	<string>Unlock your saved computers and remote sessions with Face ID.</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Discover nearby computers for remote screen sharing.</string>
+	<string>Connect to computers on your local network for remote screen sharing.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

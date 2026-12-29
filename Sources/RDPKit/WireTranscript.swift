@@ -66,6 +66,7 @@ public struct RDPWireEvent: Codable, Equatable, Sendable {
 /// frame arrives — so the transcript captures everything up to, but not beyond,
 /// where pixels start flowing.
 public final class RDPWireTranscript: @unchecked Sendable {
+    private static let maximumEventCount = 4_096
     private let lock = NSLock()
     private var storage: [RDPWireEvent] = []
     private var stopped = false
@@ -95,7 +96,7 @@ public final class RDPWireTranscript: @unchecked Sendable {
     ) {
         lock.lock()
         defer { lock.unlock() }
-        guard !stopped else { return }
+        guard !stopped, storage.count < Self.maximumEventCount else { return }
         storage.append(RDPWireEvent(
             sequence: storage.count,
             direction: direction,
@@ -109,7 +110,7 @@ public final class RDPWireTranscript: @unchecked Sendable {
     func recordMarker(direction: RDPWireDirection, layer: RDPWireLayer, byteCount: Int = 0) {
         lock.lock()
         defer { lock.unlock() }
-        guard !stopped else { return }
+        guard !stopped, storage.count < Self.maximumEventCount else { return }
         storage.append(RDPWireEvent(
             sequence: storage.count,
             direction: direction,
