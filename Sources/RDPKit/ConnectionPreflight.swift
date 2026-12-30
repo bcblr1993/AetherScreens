@@ -1137,6 +1137,50 @@ public struct RDPPreflightClient: Sendable {
         cancellation: RDPConnectionCancellation? = nil,
         shouldCancel: RDPCancellationHandler? = nil
     ) throws -> RDPPreflightReport {
+        try connectInternal(
+            configuration: configuration,
+            tlsCipherProfile: .modernPFS,
+            onGraphicsFrame: onGraphicsFrame,
+            onRemotePointer: onRemotePointer,
+            onInputReady: onInputReady,
+            onDisplayControlReady: onDisplayControlReady,
+            onClipboardReady: onClipboardReady,
+            onClipboardText: onClipboardText,
+            onClipboardFileGroupDescriptor: onClipboardFileGroupDescriptor,
+            onClipboardFileContents: onClipboardFileContents,
+            onAudioSample: onAudioSample,
+            onCertificate: onCertificate,
+            verifyCertificate: verifyCertificate,
+            onWireReceive: onWireReceive,
+            onTransportRTT: onTransportRTT,
+            onDiagnostic: onDiagnostic,
+            wireTranscript: wireTranscript,
+            cancellation: cancellation,
+            shouldCancel: shouldCancel
+        )
+    }
+
+    private func connectInternal(
+        configuration: RDPConnectionConfiguration,
+        tlsCipherProfile: RDPTLSCipherProfile,
+        onGraphicsFrame: RDPGraphicsFrameHandler?,
+        onRemotePointer: RDPRemotePointerHandler?,
+        onInputReady: RDPInputSessionHandler?,
+        onDisplayControlReady: RDPDisplayControlSessionHandler?,
+        onClipboardReady: RDPClipboardSessionHandler?,
+        onClipboardText: RDPClipboardTextHandler?,
+        onClipboardFileGroupDescriptor: RDPClipboardFileGroupDescriptorHandler?,
+        onClipboardFileContents: RDPClipboardFileContentsHandler?,
+        onAudioSample: RDPAudioSampleHandler?,
+        onCertificate: RDPServerCertificateHandler?,
+        verifyCertificate: RDPServerCertificateVerificationHandler?,
+        onWireReceive: RDPWireReceiveHandler?,
+        onTransportRTT: RDPTransportRTTHandler?,
+        onDiagnostic: RDPDiagnosticHandler?,
+        wireTranscript: RDPWireTranscript?,
+        cancellation: RDPConnectionCancellation?,
+        shouldCancel: RDPCancellationHandler?
+    ) throws -> RDPPreflightReport {
         try throwIfCancelled(shouldCancel, cancellation: cancellation)
         let request = X224ConnectionRequest(
             routingToken: configuration.redirectionRoutingToken,
@@ -1227,6 +1271,7 @@ public struct RDPPreflightClient: Sendable {
                     host: configuration.host,
                     timeoutSeconds: configuration.timeoutSeconds,
                     hideCertificateWarnings: configuration.hideCertificateWarnings,
+                    tlsCipherProfile: tlsCipherProfile,
                     credentials: configuration.credentials,
                     credSSPRequired: usesCredSSP,
                     earlyUserAuthorizationRequired: selectedSecurityProtocols == .credSSPWithEarlyUserAuth,
@@ -1412,6 +1457,35 @@ public struct RDPPreflightClient: Sendable {
                     error: mcsSequenceSucceeded ? nil : mcsSequence.failureMessage
                 )
             } catch {
+                if tlsCipherProfile == .modernPFS,
+                   RDPTLSCipherProfile.shouldFallbackToWindowsRSACompatible(for: error)
+                {
+                    try throwIfCancelled(shouldCancel, cancellation: cancellation)
+                    onDiagnostic?(
+                        "TLS peer certificate or server rejected ECDHE-RSA (\(String(describing: error))); retrying with Windows RDP RSA-compatible TLS 1.2 cipher suites"
+                    )
+                    return try connectInternal(
+                        configuration: configuration,
+                        tlsCipherProfile: .windowsRSACompatible,
+                        onGraphicsFrame: onGraphicsFrame,
+                        onRemotePointer: onRemotePointer,
+                        onInputReady: onInputReady,
+                        onDisplayControlReady: onDisplayControlReady,
+                        onClipboardReady: onClipboardReady,
+                        onClipboardText: onClipboardText,
+                        onClipboardFileGroupDescriptor: onClipboardFileGroupDescriptor,
+                        onClipboardFileContents: onClipboardFileContents,
+                        onAudioSample: onAudioSample,
+                        onCertificate: onCertificate,
+                        verifyCertificate: verifyCertificate,
+                        onWireReceive: onWireReceive,
+                        onTransportRTT: onTransportRTT,
+                        onDiagnostic: onDiagnostic,
+                        wireTranscript: wireTranscript,
+                        cancellation: cancellation,
+                        shouldCancel: shouldCancel
+                    )
+                }
                 return RDPPreflightReport(
                     status: "failure",
                     stage: "tls-upgrade",
@@ -2801,11 +2875,37 @@ private final class TLSASN1StreamHandler: ChannelInboundHandler, RemovableChanne
 
 extension TLSASN1StreamHandler: @unchecked Sendable {}
 
+public enum RDPTLSCipherProfile: Equatable, Sendable {
+    /// Prefers ECDHE forward-secrecy suites for servers whose TLS certificate supports digitalSignature.
+    case modernPFS
+    /// Compatibility fallback for Windows RDP auto-generated RSA certificates that only set
+    /// keyEncipherment (missing digitalSignature), which BoringSSL rejects on ECDHE-RSA with KEY_USAGE_BIT_INCORRECT.
+    case windowsRSACompatible
+
+    public var cipherSuites: String {
+        switch self {
+        case .modernPFS:
+            return "ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305:AES256-GCM-SHA384:AES128-GCM-SHA256"
+        case .windowsRSACompatible:
+            return "AES256-GCM-SHA384:AES128-GCM-SHA256:AES256-SHA:AES128-SHA"
+        }
+    }
+
+    public static func shouldFallbackToWindowsRSACompatible(for error: Error) -> Bool {
+        let description = "\(String(describing: error)) \(error.localizedDescription)".uppercased()
+        return description.contains("KEY_USAGE_BIT_INCORRECT")
+            || description.contains("HANDSHAKE_FAILURE")
+            || description.contains("NO_SHARED_CIPHER")
+            || description.contains("NO_CIPHERS_AVAILABLE")
+    }
+}
+
 private func performTLSHandshake(
     fd: Int32,
     host: String,
     timeoutSeconds: Int,
     hideCertificateWarnings: Bool,
+    tlsCipherProfile: RDPTLSCipherProfile = .modernPFS,
     credentials: RDPCredentials? = nil,
     credSSPRequired: Bool,
     earlyUserAuthorizationRequired: Bool,
@@ -2866,11 +2966,14 @@ private func performTLSHandshake(
     var tlsConfiguration = TLSConfiguration.makeClientConfiguration()
     tlsConfiguration.certificateVerification = .none
     // Windows RDP can issue RSA certificates without digitalSignature,
-    // which BoringSSL rejects on the TLS 1.3 certificate path.
-    // Enforce TLS 1.2 minimum and prefer ECDHE forward-secrecy suites while keeping RSA-GCM fallback.
-    tlsConfiguration.minimumTLSVersion = .tlsv12
+    // which BoringSSL rejects on both TLS 1.3 and TLS 1.2 ECDHE-RSA paths.
+    // First attempt prefers TLS 1.2 ECDHE PFS; on KEY_USAGE_BIT_INCORRECT / cipher rejection
+    // connectInternal automatically retries with Windows RSA-compatible TLS cipher suites.
+    if tlsCipherProfile == .modernPFS {
+        tlsConfiguration.minimumTLSVersion = .tlsv12
+    }
     tlsConfiguration.maximumTLSVersion = .tlsv12
-    tlsConfiguration.cipherSuites = "ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305:AES256-GCM-SHA384:AES128-GCM-SHA256"
+    tlsConfiguration.cipherSuites = tlsCipherProfile.cipherSuites
 
     let tlsContext = try NIOSSLContext(configuration: tlsConfiguration)
     let handshakePromise = channel.eventLoop.makePromise(of: Void.self)

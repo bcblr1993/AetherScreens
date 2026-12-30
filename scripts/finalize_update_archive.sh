@@ -6,6 +6,13 @@ VERSION="${2:?Version required}"
 PROFILE="${3:?Keychain notary profile required}"
 DMG="$OUTPUT/AetherScreens-macOS-AppleSilicon-v$VERSION.dmg"
 ZIP="$OUTPUT/AetherScreens-macOS-AppleSilicon-v$VERSION.zip"
+# Detach any lingering diskimages-helper attachment for this DMG so notarytool open() never blocks.
+while IFS= read -r dev; do
+    [ -n "$dev" ] && hdiutil detach "$dev" -force >/dev/null 2>&1 || true
+done < <(hdiutil info | awk -v target="$(cd "$(dirname "$DMG")" && pwd)/$(basename "$DMG")" '
+    $1 == "image-path" && index($0, target) > 0 { matched = 1; next }
+    matched && $1 ~ /^\/dev\/disk[0-9]+$/ { print $1; matched = 0 }
+')
 xcrun notarytool submit "$DMG" --keychain-profile "$PROFILE" --no-s3-acceleration --wait --timeout 10m --output-format json > "$OUTPUT/notarization-dmg-$VERSION.json"
 python3 - "$OUTPUT/notarization-dmg-$VERSION.json" <<'PY'
 import json, sys
