@@ -123,8 +123,10 @@ public final class TailscaleClient: Sendable {
     }()
 
     public init(apiKey: String, tailnet: String = "-", session: URLSession? = nil) {
-        self.apiKey = apiKey
-        self.tailnet = tailnet.isEmpty ? "-" : tailnet
+        let cleanedKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanedTailnet = tailnet.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.apiKey = cleanedKey
+        self.tailnet = cleanedTailnet.isEmpty ? "-" : cleanedTailnet
         self.session = session ?? Self.ephemeralSession
     }
 
@@ -143,16 +145,28 @@ public final class TailscaleClient: Sendable {
         return URL(string: "https://api.tailscale.com/api/v2/tailnet/\(encodedTailnet)/devices")
     }
 
+    /// Validated `Authorization` header value, or `nil` if the token is empty or contains HTTP control characters.
+    func authorizationHeaderValue() -> String? {
+        guard !apiKey.isEmpty,
+              !apiKey.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7F }) else {
+            return nil
+        }
+        return "Bearer \(apiKey)"
+    }
+
     /// Fetches all devices registered under the current Tailnet.
     public func fetchDevices() async throws -> [TailscaleDevice] {
         guard let url = devicesEndpointURL() else {
             throw TailscaleError.invalidURL
         }
+        guard let authHeader = authorizationHeaderValue() else {
+            throw TailscaleError.unauthorized
+        }
 
         var request = URLRequest(url: url)
         request.cachePolicy = .reloadIgnoringLocalCacheData
         request.httpMethod = "GET"
-        request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        request.setValue(authHeader, forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
 
         let (data, response) = try await session.data(for: request)

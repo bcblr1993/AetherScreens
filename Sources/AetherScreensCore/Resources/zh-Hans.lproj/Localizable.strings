@@ -981,3 +981,6 @@
 "Tap Share to save or open received files." = "轻点“共享”以保存或打开接收的文件。";
 "Share Received Files" = "共享接收的文件";
 "Download" = "下载";
+"iCloud Sync is unavailable in this build" = "当前版本不支持 iCloud 同步";
+"iCloud Sync is unavailable in this direct-download macOS build. Use Backup & Restore to transfer your computer list." = "当前直装版 macOS 应用不包含 iCloud 同步权限，请使用“备份与恢复”迁移电脑列表。";
+"Clear Credentials" = "清除凭据";

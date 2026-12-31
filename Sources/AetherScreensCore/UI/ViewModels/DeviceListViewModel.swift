@@ -26,6 +26,8 @@ public final class DeviceListViewModel: ObservableObject {
     }
 
     public static let sortOrderKey = "com.aethernative.aetherscreens.library.sortOrder"
+    public static let tailscaleApiKeyAccount = "com.aethernative.aetherscreens.tailscale.apiKey"
+    public static let tailnetNameKey = "com.aethernative.aetherscreens.tailscale.tailnetName"
 
     @Published public var devices: [RemoteDevice] = [] {
         didSet {
@@ -51,8 +53,18 @@ public final class DeviceListViewModel: ObservableObject {
         }
     }
     @Published public var isSyncingTailscale: Bool = false
-    @Published public var tailscaleApiKey: String = ""
-    @Published public var tailnetName: String = ""
+    @Published public var tailscaleApiKey: String = "" {
+        didSet {
+            guard !isInitializing, oldValue != tailscaleApiKey else { return }
+            persistTailscaleApiKey(tailscaleApiKey)
+        }
+    }
+    @Published public var tailnetName: String = "" {
+        didSet {
+            guard !isInitializing, oldValue != tailnetName else { return }
+            persistTailnetName(tailnetName)
+        }
+    }
     @Published public var activeSessionDevice: RemoteDevice?
     @Published public var errorMessage: String?
     @Published public var statusNotice: String?
@@ -65,6 +77,8 @@ public final class DeviceListViewModel: ObservableObject {
     private let sshCredentials: SSHCredentialStore
     private let sshTrust: SSHHostTrustStore
     private let bonjourService: BonjourDiscoveryService
+    private let tailscaleSession: URLSession?
+    private var isInitializing = true
     private var cancellables = Set<AnyCancellable>()
     private var cachedAllTags: [String] = []
     private var cachedTagCounts: [String: Int] = [:]
@@ -72,22 +86,50 @@ public final class DeviceListViewModel: ObservableObject {
 
     public init(store: DeviceStore = .shared, bonjourService: BonjourDiscoveryService = .shared,
                 sshTrust: SSHHostTrustStore = .shared, syncService: ComputerSyncService? = nil,
-                userDefaults: UserDefaults = .standard, enableBonjourDiscovery: Bool = false) {
+                userDefaults: UserDefaults = .standard, enableBonjourDiscovery: Bool = false,
+                tailscaleSession: URLSession? = nil) {
         self.store = store
         self.userDefaults = userDefaults
         self.sshCredentials = store.sshCredentials
         self.sshTrust = sshTrust
         self.bonjourService = bonjourService
-        self.syncService = syncService ?? ComputerSyncService(store: store)
+        self.tailscaleSession = tailscaleSession
+        self.syncService = syncService ?? ComputerSyncService(store: store, userDefaults: userDefaults)
         self.devices = store.devices
         self.rebuildTagCache()
         if let raw = userDefaults.string(forKey: Self.sortOrderKey),
            let savedOrder = SortOrder(rawValue: raw) {
             self.sortOrder = savedOrder
         }
+        self.tailscaleApiKey = store.keychain.loadPassword(forKey: Self.tailscaleApiKeyAccount) ?? ""
+        self.tailnetName = userDefaults.string(forKey: Self.tailnetNameKey) ?? ""
+        self.isInitializing = false
 
         setupBonjourBindings(autoStart: enableBonjourDiscovery)
         setupSyncBindings()
+    }
+
+    private func persistTailscaleApiKey(_ value: String) {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            store.keychain.deletePassword(forKey: Self.tailscaleApiKeyAccount)
+        } else {
+            store.keychain.savePassword(trimmed, forKey: Self.tailscaleApiKeyAccount)
+        }
+    }
+
+    private func persistTailnetName(_ value: String) {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            userDefaults.removeObject(forKey: Self.tailnetNameKey)
+        } else {
+            userDefaults.set(trimmed, forKey: Self.tailnetNameKey)
+        }
+    }
+
+    public func clearTailscaleCredentials() {
+        tailscaleApiKey = ""
+        tailnetName = ""
     }
 
     private func setupSyncBindings() {
@@ -917,7 +959,7 @@ public final class DeviceListViewModel: ObservableObject {
             }
         }
 
-        let client = TailscaleClient(apiKey: tailscaleApiKey, tailnet: tailnetName)
+        let client = TailscaleClient(apiKey: tailscaleApiKey, tailnet: tailnetName, session: tailscaleSession)
         do {
             let nodes = try await client.fetchDevices()
             try Task.checkCancellation()

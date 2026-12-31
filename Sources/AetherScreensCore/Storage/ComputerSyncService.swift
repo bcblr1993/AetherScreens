@@ -1,11 +1,15 @@
 import Foundation
 import Combine
 import CloudKit
+#if os(macOS)
+import Security
+#endif
 
 @MainActor
 public final class ComputerSyncService: ObservableObject {
     public enum SyncStatus: Equatable, Sendable {
         case disabled
+        case unavailable
         case idle
         case syncing
         case synced(Date)
@@ -22,6 +26,8 @@ public final class ComputerSyncService: ObservableObject {
             switch self {
             case .disabled:
                 return AppLocalization.string("iCloud Sync is turned off")
+            case .unavailable:
+                return AppLocalization.string("iCloud Sync is unavailable in this build")
             case .idle:
                 return AppLocalization.string("iCloud Sync is ready")
             case .syncing:
@@ -34,12 +40,54 @@ public final class ComputerSyncService: ObservableObject {
         }
     }
 
-    private static let enabledKey = "com.aethernative.aetherscreens.icloud-sync.enabled"
+    public enum AvailabilityError: LocalizedError, Sendable {
+        case missingEntitlement
+
+        public var errorDescription: String? {
+            switch self {
+            case .missingEntitlement:
+                return AppLocalization.string("iCloud Sync is unavailable in this build")
+            }
+        }
+    }
+
+    public static let cloudKitContainerIdentifier = "iCloud.com.aethernative.aetherscreens"
+    public static let enabledKey = "com.aethernative.aetherscreens.icloud-sync.enabled"
     private static let lastSyncDateKey = "com.aethernative.aetherscreens.icloud-sync.last-date"
+
+    /// Verifies that the running macOS binary carries CloudKit entitlements before creating
+    /// a `CKContainer(identifier:)`, which otherwise terminates unentitled processes with `SIGTRAP`.
+    public static func hasCloudKitEntitlement(
+        for containerIdentifier: String = cloudKitContainerIdentifier
+    ) -> Bool {
+        #if os(macOS)
+        guard let task = SecTaskCreateFromSelf(nil) else { return false }
+        guard let services = SecTaskCopyValueForEntitlement(
+            task,
+            "com.apple.developer.icloud-services" as CFString,
+            nil
+        ) as? [String],
+        services.contains("CloudKit") else {
+            return false
+        }
+        guard let containers = SecTaskCopyValueForEntitlement(
+            task,
+            "com.apple.developer.icloud-container-identifiers" as CFString,
+            nil
+        ) as? [String],
+        containers.contains(containerIdentifier) else {
+            return false
+        }
+        return true
+        #else
+        return true
+        #endif
+    }
 
     @Published public private(set) var isEnabled: Bool
     @Published public private(set) var status: SyncStatus = .disabled
     @Published public private(set) var lastSyncDate: Date?
+    public let isAvailable: Bool
 
     private let store: DeviceStore
     private let model: ComputerSyncLibraryModel
@@ -54,19 +102,29 @@ public final class ComputerSyncService: ObservableObject {
         userDefaults: UserDefaults = .standard,
         rootDirectory: URL? = nil
     ) {
-        self.init(store: store, userDefaults: userDefaults, rootDirectory: rootDirectory, transportFactory: nil)
+        self.init(
+            store: store,
+            userDefaults: userDefaults,
+            rootDirectory: rootDirectory,
+            transportFactory: nil,
+            cloudKitAvailable: nil
+        )
     }
 
     init(
         store: DeviceStore = .shared,
         userDefaults: UserDefaults = .standard,
         rootDirectory: URL? = nil,
-        transportFactory: (@Sendable () async throws -> (any ComputerSyncTransport, String))? = nil
+        transportFactory: (@Sendable () async throws -> (any ComputerSyncTransport, String))? = nil,
+        cloudKitAvailable: Bool? = nil
     ) {
         self.store = store
         self.model = ComputerSyncLibraryModel()
         self.userDefaults = userDefaults
         self.transportFactory = transportFactory
+
+        let available = cloudKitAvailable ?? (transportFactory != nil ? true : Self.hasCloudKitEntitlement())
+        self.isAvailable = available
 
         let root = rootDirectory ?? (
             FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
@@ -76,16 +134,38 @@ public final class ComputerSyncService: ObservableObject {
         self.rootDirectory = root
 
         let savedEnabled = userDefaults.bool(forKey: Self.enabledKey)
-        self.isEnabled = savedEnabled
-        if let timestamp = userDefaults.object(forKey: Self.lastSyncDateKey) as? Date {
-            self.lastSyncDate = timestamp
-            self.status = savedEnabled ? .synced(timestamp) : .disabled
+        if savedEnabled && !available {
+            // Self-heal persisted state from earlier unentitled macOS builds so launch never crashes.
+            userDefaults.set(false, forKey: Self.enabledKey)
+            self.isEnabled = false
+            self.status = .unavailable
+            AppLogger.shared.warning(
+                "Reset persisted iCloud Sync flag because this build does not include CloudKit entitlements.",
+                category: "Storage"
+            )
         } else {
-            self.status = savedEnabled ? .idle : .disabled
+            self.isEnabled = savedEnabled
+            if let timestamp = userDefaults.object(forKey: Self.lastSyncDateKey) as? Date {
+                self.lastSyncDate = timestamp
+                self.status = savedEnabled ? .synced(timestamp) : .disabled
+            } else {
+                self.status = savedEnabled ? .idle : .disabled
+            }
         }
     }
 
     public func setEnabled(_ enabled: Bool) async {
+        if enabled && !isAvailable {
+            isEnabled = false
+            userDefaults.set(false, forKey: Self.enabledKey)
+            status = .unavailable
+            AppLogger.shared.warning(
+                "Refused to enable iCloud Sync because this build does not include CloudKit entitlements.",
+                category: "Storage"
+            )
+            return
+        }
+
         guard isEnabled != enabled else { return }
         isEnabled = enabled
         userDefaults.set(enabled, forKey: Self.enabledKey)
@@ -103,11 +183,17 @@ public final class ComputerSyncService: ObservableObject {
 
     public func synchronize() async {
         guard isEnabled, !isSyncInProgress else { return }
+        guard isAvailable else {
+            isEnabled = false
+            userDefaults.set(false, forKey: Self.enabledKey)
+            status = .unavailable
+            return
+        }
         await activateAndSynchronize()
     }
 
     public func notifyLibraryChanged() async {
-        guard isEnabled, let coord = coordinator else { return }
+        guard isEnabled, isAvailable, let coord = coordinator else { return }
         do {
             let snapshot = try await coord.librarySnapshot()
             _ = await model.save(store.devices, basedOn: snapshot.revision)
@@ -121,6 +207,12 @@ public final class ComputerSyncService: ObservableObject {
 
     private func activateAndSynchronize() async {
         guard isEnabled, !isSyncInProgress else { return }
+        guard isAvailable else {
+            isEnabled = false
+            userDefaults.set(false, forKey: Self.enabledKey)
+            status = .unavailable
+            return
+        }
         isSyncInProgress = true
         defer { isSyncInProgress = false }
 
@@ -182,7 +274,11 @@ public final class ComputerSyncService: ObservableObject {
             return try await factory()
         }
 
-        let containerID = "iCloud.com.aethernative.aetherscreens"
+        let containerID = Self.cloudKitContainerIdentifier
+        guard Self.hasCloudKitEntitlement(for: containerID) else {
+            throw AvailabilityError.missingEntitlement
+        }
+
         let reader = CloudKitComputerSyncReader(containerIdentifier: containerID)
         let container = CKContainer(identifier: containerID)
         let recordID: CKRecord.ID = try await CloudKitAccountRequestRunner.run { completion in

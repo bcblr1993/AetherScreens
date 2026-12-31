@@ -981,3 +981,6 @@
 "Tap Share to save or open received files." = "Tap Share to save or open received files.";
 "Share Received Files" = "Share Received Files";
 "Download" = "Download";
+"iCloud Sync is unavailable in this build" = "iCloud Sync is unavailable in this build";
+"iCloud Sync is unavailable in this direct-download macOS build. Use Backup & Restore to transfer your computer list." = "iCloud Sync is unavailable in this direct-download macOS build. Use Backup & Restore to transfer your computer list.";
+"Clear Credentials" = "Clear Credentials";

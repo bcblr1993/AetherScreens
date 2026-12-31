@@ -14,7 +14,7 @@ public final class DeviceStore: @unchecked Sendable {
 
     private let storageKey = DeviceStore.storageKey
     private let userDefaults: UserDefaults
-    private let keychain: KeychainStore
+    let keychain: KeychainStore
     let sshCredentials: SSHCredentialStore
     private let lock = NSRecursiveLock()
 

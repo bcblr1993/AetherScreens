@@ -1639,7 +1639,11 @@ private struct ComputerSyncSettingsSection: View {
     var body: some View {
         Section(
             header: Text(AppLocalization.string("iCloud Sync")),
-            footer: Text(AppLocalization.string("Sync your saved computers across Mac, iPhone and iPad using iCloud. Passwords and credentials remain encrypted in local Keychain.")).formFooterStyle()
+            footer: Text(AppLocalization.string(
+                service.isAvailable
+                    ? "Sync your saved computers across Mac, iPhone and iPad using iCloud. Passwords and credentials remain encrypted in local Keychain."
+                    : "iCloud Sync is unavailable in this direct-download macOS build. Use Backup & Restore to transfer your computer list."
+            )).formFooterStyle()
         ) {
             Toggle(AppLocalization.string("iCloud Sync"), isOn: Binding(
                 get: { service.isEnabled },
@@ -1647,9 +1651,15 @@ private struct ComputerSyncSettingsSection: View {
                     Task { await service.setEnabled(enabled) }
                 }
             ))
+            .disabled(!service.isAvailable)
             .accessibilityIdentifier("icloud-sync-toggle")
 
-            if service.isEnabled {
+            if !service.isAvailable {
+                Text(AppLocalization.string("iCloud Sync is unavailable in this build"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("icloud-sync-status")
+            } else if service.isEnabled {
                 HStack {
                     Text(service.status.localizedDescription)
                         .font(.caption)
@@ -1912,6 +1922,46 @@ public struct TailscaleSettingsSheet: View {
                 .textInputAutocapitalization(.never)
                 .keyboardType(.URL)
                 #endif
+
+            HStack(spacing: 12) {
+                Button {
+                    Task { await viewModel.syncTailscale() }
+                } label: {
+                    HStack(spacing: 6) {
+                        if viewModel.isSyncingTailscale {
+                            ProgressView()
+                                .controlSize(.small)
+                        }
+                        Text(AppLocalization.string(viewModel.isSyncingTailscale ? "Syncing…" : "Sync Tailscale Devices"))
+                    }
+                }
+                .disabled(viewModel.isSyncingTailscale)
+                .accessibilityIdentifier("tailscale-sync-now")
+
+                Spacer()
+
+                if !viewModel.tailscaleApiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    || !viewModel.tailnetName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Button(AppLocalization.string("Clear Credentials"), role: .destructive) {
+                        viewModel.clearTailscaleCredentials()
+                    }
+                    .font(.caption)
+                    .buttonStyle(.borderless)
+                    .accessibilityIdentifier("tailscale-clear-credentials")
+                }
+            }
+
+            if let notice = viewModel.statusNotice, !notice.isEmpty {
+                Text(AppLocalization.message(notice))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("tailscale-sync-notice")
+            } else if let error = viewModel.errorMessage, !error.isEmpty {
+                Text(AppLocalization.message(error))
+                    .font(.caption)
+                    .foregroundStyle(.red)
+                    .accessibilityIdentifier("tailscale-sync-error")
+            }
         }
     }
 
